@@ -1,6 +1,7 @@
 import { useEffect, useRef, useCallback, useState, useImperativeHandle, forwardRef } from 'react';
-import { createChart, darkTheme, lightTheme, type Chart, type IndicatorApi } from 'openalgo-charts';
-import '../../openalgo-charts/src/indicators/index.ts';
+import { createChart, darkTheme, lightTheme, type Chart } from 'openalgo-charts';
+import { DrawingController } from '../../openalgo-charts/src/draw/controller';
+import 'openalgo-charts/indicators';
 import { generateCandles } from '../data/candles';
 import { findSymbolOrDefault } from '../data/symbols';
 import { findTimeframeOrDefault } from '../data/timeframes';
@@ -14,26 +15,6 @@ const SERIES_TYPE_MAP: Record<string, string> = {
   area: 'area',
 };
 
-const INDICATOR_LIST = [
-  { id: 'ema', label: 'EMA', pane: 'onchart' },
-  { id: 'bollinger', label: 'Bollinger Bands', pane: 'onchart' },
-  { id: 'macd', label: 'MACD', pane: 'pane' },
-  { id: 'rsi', label: 'RSI', pane: 'pane' },
-  { id: 'vwap', label: 'VWAP', pane: 'onchart' },
-  { id: 'supertrend', label: 'Supertrend', pane: 'onchart' },
-  { id: 'atr', label: 'ATR', pane: 'pane' },
-  { id: 'stochastic', label: 'Stochastic', pane: 'pane' },
-];
-
-interface ChartProps {
-  symbolId: string;
-  tfId: string;
-  chartStyle: 'candles' | 'hollow' | 'line' | 'area';
-  useWs?: boolean;
-  themeMode?: 'dark' | 'light';
-  activeIndicators?: string[];
-}
-
 interface Candle {
   time: number;
   open: number;
@@ -43,13 +24,42 @@ interface Candle {
   volume: number;
 }
 
+export interface ChartProps {
+  symbolId: string;
+  tfId: string;
+  chartStyle: 'candles' | 'hollow' | 'line' | 'area';
+  useWs?: boolean;
+  themeMode?: 'dark' | 'light';
+  activeIndicators?: string[];
+}
+
 export interface ChartHandle {
   stepBar: () => void;
   play: (speed?: number) => void;
   pause: () => void;
   seek: (tsUtcMs: number) => void;
   getBars: () => Candle[];
+  getChart: () => Chart | null;
+  getDrawingController: () => DrawingController | null;
+  setActiveTool: (toolId: string | null) => void;
+  activeTool: () => string | null;
+  toggleEraser: () => void;
+  isErasing: () => boolean;
+  undo: () => void;
+  redo: () => void;
+  deleteSelected: () => void;
 }
+
+const INDICATOR_LIST = [
+  { id: 'ema', label: 'EMA', pane: 'onchart' },
+  { id: 'bollinger', label: 'Bollinger', pane: 'onchart' },
+  { id: 'macd', label: 'MACD', pane: 'pane' },
+  { id: 'rsi', label: 'RSI', pane: 'pane' },
+  { id: 'vwap', label: 'VWAP', pane: 'onchart' },
+  { id: 'supertrend', label: 'Supertrend', pane: 'onchart' },
+  { id: 'atr', label: 'ATR', pane: 'pane' },
+  { id: 'stochastic', label: 'Stochastic', pane: 'pane' },
+];
 
 export default forwardRef<ChartHandle, ChartProps>(function ChartPanel({
   symbolId,
@@ -62,9 +72,10 @@ export default forwardRef<ChartHandle, ChartProps>(function ChartPanel({
   const containerRef = useRef<HTMLDivElement>(null);
   const chartRef = useRef<Chart | null>(null);
   const seriesRef = useRef<ReturnType<Chart['addSeries']> | null>(null);
+  const drawRef = useRef<DrawingController | null>(null);
   const wsRef = useRef<WsReplayFeed | null>(null);
   const barsRef = useRef<Candle[]>([]);
-  const indicatorRefs = useRef<Map<string, IndicatorApi>>(new Map());
+  const indicatorRefs = useRef<Map<string, ReturnType<Chart['addIndicator']>>>(new Map());
   const [isPlaying, setIsPlaying] = useState(false);
 
   const symbol = findSymbolOrDefault(symbolId);
@@ -75,7 +86,9 @@ export default forwardRef<ChartHandle, ChartProps>(function ChartPanel({
     barsRef.current = bars;
     const series = seriesRef.current;
     if (!series) return;
-    series.setData(bars.map(b => ({ time: b.time, open: b.open, high: b.high, low: b.low, close: b.close, volume: b.volume })));
+    series.setData(bars.map(b => ({
+      time: b.time, open: b.open, high: b.high, low: b.low, close: b.close, volume: b.volume,
+    })));
   }, []);
 
   const updateBar = useCallback((bar: Candle) => {
@@ -105,8 +118,32 @@ export default forwardRef<ChartHandle, ChartProps>(function ChartPanel({
   }, []);
 
   const getBars = useCallback(() => [...barsRef.current], []);
+  const getChart = useCallback(() => chartRef.current, []);
+  const getDrawingController = useCallback(() => drawRef.current, []);
+  const setActiveTool = useCallback((toolId: string | null) => {
+    drawRef.current?.setTool(toolId);
+  }, []);
+  const toggleEraser = useCallback(() => {
+    const draw = drawRef.current;
+    if (!draw) return;
+    draw.setEraser(!draw.erasing());
+  }, []);
+  const isErasing = useCallback(() => drawRef.current?.erasing() ?? false, []);
+  const undo = useCallback(() => { drawRef.current?.undo(); }, []);
+  const redo = useCallback(() => { drawRef.current?.redo(); }, []);
+  const deleteSelected = useCallback(() => {
+    const draw = drawRef.current;
+    if (!draw) return;
+    const sel = draw.selection();
+    if (sel.length) draw.removeMany(sel);
+  }, []);
 
-  useImperativeHandle(ref, () => ({ stepBar, play, pause, seek, getBars }));
+  useImperativeHandle(ref, () => ({
+    stepBar, play, pause, seek, getBars,
+    getChart, getDrawingController,
+    setActiveTool, activeTool: () => drawRef.current?.activeTool() ?? null,
+    toggleEraser, isErasing, undo, redo, deleteSelected,
+  }));
 
   useEffect(() => {
     const el = containerRef.current;
@@ -118,6 +155,12 @@ export default forwardRef<ChartHandle, ChartProps>(function ChartPanel({
       crosshairMode: 'normal',
       zoomAnchor: 'right',
       animZoom: true,
+      navigation: {
+        panEnabled: true,
+        zoomEnabled: true,
+        mousePan: 'both',
+        defaultVisibleBars: 0,
+      },
     });
     chartRef.current = chart;
 
@@ -129,10 +172,10 @@ export default forwardRef<ChartHandle, ChartProps>(function ChartPanel({
     const candles = generateCandles(symbol, tf, 220);
     setData(candles);
 
-    // Apply active indicators
+    const draw = new DrawingController(chart, { magnet: true });
+    drawRef.current = draw;
+
     activeIndicators.forEach(id => {
-      const existing = indicatorRefs.current.get(id);
-      if (existing) return;
       const info = INDICATOR_LIST.find(i => i.id === id);
       if (!info) return;
       const api = chart.addIndicator(id, {}, { paneIndex: info.pane === 'pane' ? 1 : 0 });
@@ -161,14 +204,15 @@ export default forwardRef<ChartHandle, ChartProps>(function ChartPanel({
 
     return () => {
       wsRef.current?.disconnect();
+      draw.destroy();
       chart.destroy();
       chartRef.current = null;
       seriesRef.current = null;
+      drawRef.current = null;
       indicatorRefs.current.clear();
     };
   }, []);
 
-  // Re-subscribe when symbol/timeframe/theme changes
   useEffect(() => {
     const chart = chartRef.current;
     const series = seriesRef.current;
@@ -180,12 +224,10 @@ export default forwardRef<ChartHandle, ChartProps>(function ChartPanel({
     feed.setTimeframe(tfId);
   }, [symbolId, tfId, chartStyle, setData]);
 
-  // Apply / remove indicators when the active list changes
   useEffect(() => {
     const chart = chartRef.current;
     if (!chart) return;
 
-    // Remove indicators no longer active
     indicatorRefs.current.forEach((api, id) => {
       if (!activeIndicators.includes(id)) {
         api.remove();
@@ -193,7 +235,6 @@ export default forwardRef<ChartHandle, ChartProps>(function ChartPanel({
       }
     });
 
-    // Add newly active indicators
     activeIndicators.forEach(id => {
       const existing = indicatorRefs.current.get(id);
       if (existing) return;

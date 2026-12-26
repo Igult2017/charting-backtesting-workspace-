@@ -11,20 +11,14 @@ const SYMBOLS = [
   { id: 'XAUUSD', name: 'XAU/USD', category: 'METALS', digits: 2, pip: 0.1 },
   { id: 'NAS100', name: 'NAS100', category: 'INDEX', digits: 2, pip: 1.0 },
   { id: 'BTCUSD', name: 'BTC/USD', category: 'CRYPTO', digits: 2, pip: 1.0 },
+  { id: 'AUDUSD', name: 'AUD/USD', category: 'FX', digits: 5, pip: 0.0001 },
+  { id: 'GBPJPY', name: 'GBP/JPY', category: 'FX', digits: 3, pip: 0.01 },
+  { id: 'SPX500', name: 'SPX500', category: 'INDEX', digits: 2, pip: 0.5 },
 ];
 
-const TIMEFRAMES = ['1m', '5m', '15m', '1H', '4H', '1D', '1W'];
+const TIMEFRAMES = ['1m', '5m', '15m', '30m', '1H', '4H', '1D', '1W'];
 
-const INDICATORS = [
-  { id: 'ema', label: 'EMA' },
-  { id: 'bollinger', label: 'Bollinger' },
-  { id: 'macd', label: 'MACD' },
-  { id: 'rsi', label: 'RSI' },
-  { id: 'vwap', label: 'VWAP' },
-  { id: 'supertrend', label: 'Supertrend' },
-  { id: 'atr', label: 'ATR' },
-  { id: 'stochastic', label: 'Stochastic' },
-];
+const CHART_STYLES = ['candles', 'hollow', 'line', 'area'] as const;
 
 const SYMBOL_BASE_PRICES: Record<string, { bid: number; ask: number }> = {
   EURUSD: { bid: 1.08420, ask: 1.08432 },
@@ -32,17 +26,20 @@ const SYMBOL_BASE_PRICES: Record<string, { bid: number; ask: number }> = {
   XAUUSD: { bid: 2642.50, ask: 2642.82 },
   NAS100: { bid: 21480.25, ask: 21481.75 },
   BTCUSD: { bid: 96420.00, ask: 96438.00 },
+  AUDUSD: { bid: 0.65420, ask: 0.65432 },
+  GBPJPY: { bid: 194.280, ask: 194.320 },
+  SPX500: { bid: 5984.50, ask: 5985.00 },
 };
 
 export default function App() {
   const [themeMode, setThemeMode] = useState<'dark' | 'light'>('dark');
-  const [activeSymbolId] = useState('EURUSD');
+  const [activeSymbolId, setActiveSymbolId] = useState('EURUSD');
   const [activeTfId, setActiveTfId] = useState('15m');
   const [chartStyle, setChartStyle] = useState<'candles' | 'hollow' | 'line' | 'area'>('candles');
   const [rightSidebarOpen, setRightSidebarOpen] = useState(true);
   const [bottomPaneOpen, setBottomPaneOpen] = useState(true);
   const [bottomTab, setBottomTab] = useState<'rsi' | 'positions' | 'history' | 'notes'>('rsi');
-  const [activeTool, setActiveTool] = useState('crosshair');
+  const [activeTool, setActiveTool] = useState<string | null>(null);
   const [magnetMode, setMagnetMode] = useState(false);
   const [useWs, setUseWs] = useState(false);
   const [backtestResult, setBacktestResult] = useState<BacktestResult | null>(null);
@@ -76,6 +73,14 @@ export default function App() {
     setActiveIndicators(prev => prev.includes(id) ? prev.filter(i => i !== id) : [...prev, id]);
   }, []);
 
+  const handleSymbolChange = useCallback((id: string) => {
+    setActiveSymbolId(id);
+  }, []);
+
+  const handleTfChange = useCallback((id: string) => {
+    setActiveTfId(id);
+  }, []);
+
   return (
     <div className="h-screen w-screen overflow-hidden flex flex-col select-none" style={{ fontFamily: "'Jost', sans-serif", fontSize: '13px', backgroundColor: theme.bg, color: theme.text }}>
       <style>{`
@@ -86,6 +91,7 @@ export default function App() {
         input, select, textarea { color: ${theme.text}; background: ${theme.panelAlt}; border: 1px solid ${theme.border}; }
       `}</style>
 
+      {/* Top toolbar */}
       <header className="h-[48px] w-full flex items-center justify-between px-2 border-b shrink-0 z-30" style={{ backgroundColor: theme.panel, borderColor: theme.border }}>
         <div className="flex items-center gap-2 pr-3 pl-1 h-full border-r shrink-0" style={{ borderColor: theme.border }}>
           <svg width="20" height="20" viewBox="0 0 24 24" fill="none">
@@ -96,15 +102,55 @@ export default function App() {
           </svg>
           <span className="font-bold tracking-wider text-base whitespace-nowrap" style={{ color: theme.text }}>DTB CHART</span>
         </div>
-        <div className="flex items-center h-full gap-1 shrink-0">
+
+        {/* Center: instrument search + timeframes + chart style */}
+        <div className="flex items-center h-full gap-1 shrink-0 flex-1 justify-center max-w-[700px]">
+          {/* Instrument search */}
+          <div className="flex items-center gap-2 px-2.5 h-[32px] border rounded-none" style={{ borderColor: theme.border, backgroundColor: theme.panelAlt }}>
+            <svg className="w-3 h-3" fill="none" stroke="currentColor" viewBox="0 0 24 24" style={{ color: theme.muted }}>
+              <circle cx="11" cy="11" r="8" /><path d="m21 21l-4.35-4.35" />
+            </svg>
+            <select value={activeSymbolId} onChange={e => handleSymbolChange(e.target.value)} className="bg-transparent border-none text-xs font-semibold cursor-pointer outline-none" style={{ color: theme.text }}>
+              {SYMBOLS.map(s => (
+                <option key={s.id} value={s.id}>{s.name} ({s.category})</option>
+              ))}
+            </select>
+          </div>
+
+          <div className="w-px h-5 bg-[#1f2633] mx-2" />
+
+          {/* Timeframes */}
+          <span className="text-[10px] font-semibold tracking-wider uppercase" style={{ color: theme.muted }}>Timeframe</span>
           {TIMEFRAMES.map(tf => (
-            <button key={tf} onClick={() => setActiveTfId(tf as any)} className="px-2.5 h-[32px] text-xs font-semibold cursor-pointer" style={{ backgroundColor: tf === activeTfId ? theme.accent : 'transparent', color: tf === activeTfId ? '#ffffff' : theme.muted }}>
+            <button key={tf} onClick={() => handleTfChange(tf)} className="px-2 h-[28px] text-[11px] font-semibold cursor-pointer" style={{ backgroundColor: tf === activeTfId ? theme.accent : 'transparent', color: tf === activeTfId ? '#ffffff' : theme.muted }}>
               {tf}
             </button>
           ))}
-          <button onClick={() => setChartStyle('candles')} className="px-2.5 h-[32px] text-xs font-medium cursor-pointer" style={{ backgroundColor: chartStyle === 'candles' ? theme.panelAlt : 'transparent', color: chartStyle === 'candles' ? theme.text : theme.muted, border: chartStyle === 'candles' ? `1px solid ${theme.border}` : '1px solid transparent' }}>Candles</button>
-          <button onClick={() => setChartStyle('line')} className="px-2.5 h-[32px] text-xs font-medium cursor-pointer" style={{ backgroundColor: chartStyle === 'line' ? theme.panelAlt : 'transparent', color: chartStyle === 'line' ? theme.text : theme.muted, border: chartStyle === 'line' ? `1px solid ${theme.border}` : '1px solid transparent' }}>Line</button>
-          <button onClick={() => setUseWs(v => !v)} className="px-2.5 h-[32px] text-xs font-medium cursor-pointer" style={{ backgroundColor: useWs ? theme.accent : 'transparent', color: '#ffffff' }} title="WebSocket replay">WS</button>
+
+          <div className="w-px h-5 bg-[#1f2633] mx-2" />
+
+          {/* Chart style */}
+          <span className="text-[10px] font-semibold tracking-wider uppercase" style={{ color: theme.muted }}>Style</span>
+          {CHART_STYLES.map(style => (
+            <button key={style} onClick={() => setChartStyle(style)} className="px-2 h-[28px] text-[11px] font-medium cursor-pointer" style={{ backgroundColor: chartStyle === style ? theme.panelAlt : 'transparent', color: chartStyle === style ? theme.text : theme.muted, border: chartStyle === style ? `1px solid ${theme.border}` : '1px solid transparent' }}>{style.charAt(0).toUpperCase() + style.slice(1)}</button>
+          ))}
+        </div>
+
+        {/* Right: theme + sidebar toggle */}
+        <div className="flex items-center h-full gap-1 shrink-0">
+          {[
+            { id: 'ema', label: 'EMA' },
+            { id: 'bollinger', label: 'Bollinger' },
+            { id: 'macd', label: 'MACD' },
+            { id: 'rsi', label: 'RSI' },
+            { id: 'vwap', label: 'VWAP' },
+            { id: 'supertrend', label: 'Supertrend' },
+            { id: 'atr', label: 'ATR' },
+            { id: 'stochastic', label: 'Stochastic' },
+          ].map(ind => (
+            <button key={ind.id} onClick={() => handleIndicatorToggle(ind.id)} className="px-2 h-[32px] text-xs font-medium cursor-pointer" style={{ backgroundColor: activeIndicators.includes(ind.id) ? theme.accent : 'transparent', color: activeIndicators.includes(ind.id) ? '#ffffff' : theme.muted, border: activeIndicators.includes(ind.id) ? `1px solid ${theme.accent}` : '1px solid transparent' }}>{ind.label}</button>
+          ))}
+          <button onClick={() => setUseWs(v => !v)} className="px-2 h-[32px] text-[11px] font-medium cursor-pointer" style={{ backgroundColor: useWs ? theme.accent : 'transparent', color: useWs ? '#ffffff' : theme.muted }} title="WebSocket replay">WS</button>
           <button onClick={() => setThemeMode(m => m === 'dark' ? 'light' : 'dark')} className="p-1.5 cursor-pointer hover:opacity-80" style={{ color: theme.text }} title="Toggle theme">
             {themeMode === 'dark' ? <svg className="w-5 h-5" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path strokeLinecap="round" strokeLinejoin="round" strokeWidth="1.5" d="M12 3v1m0 16v1m9-9h-1M4 12H3m15.364 6.364l-.707-.707M6.343 6.343l-.707-.707m12.728 0l-.707.707M6.343 17.657l-.707.707M16 12a4 4 0 11-8 0 4 4 0 018 0z" /></svg> : <svg className="w-5 h-5" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path strokeLinecap="round" strokeLinejoin="round" strokeWidth="1.5" d="M20.354 15.354A9 9 0 018.646 3.646 9.003 9.003 0 0012 21a9.003 9.003 0 008.354-5.646z" /></svg>}
           </button>
@@ -112,18 +158,52 @@ export default function App() {
             <svg className="w-5 h-5" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path strokeLinecap="round" strokeLinejoin="round" strokeWidth="1.5" d="M12 6.253v13m0-13C10.832 5.477 9.246 5 7.5 5S4.168 5.477 3 6.253v13C4.168 18.477 5.754 18 7.5 18s3.332.477 4.5 1.253m0-13C13.168 5.477 14.754 5 16.5 5c1.747 0 3.332.477 4.5 1.253v13C18.832 18.477 17.248 18 15 18s-3.332-.477-4.5-1.253m0-13v13" /></svg>
           </button>
         </div>
-        <div className="flex items-center h-full gap-1 shrink-0">
-          {INDICATORS.map(ind => (
-            <button key={ind.id} onClick={() => handleIndicatorToggle(ind.id)} className="px-2 h-[32px] text-xs font-medium cursor-pointer" style={{ backgroundColor: activeIndicators.includes(ind.id) ? theme.accent : 'transparent', color: activeIndicators.includes(ind.id) ? '#ffffff' : theme.muted, border: activeIndicators.includes(ind.id) ? `1px solid ${theme.accent}` : '1px solid transparent' }}>{ind.label}</button>
-          ))}
-          <button onClick={() => {}} title="Play/Pause" className="px-2 h-[32px] text-xs font-semibold border cursor-pointer" style={{ borderColor: theme.border, color: theme.muted, backgroundColor: theme.panelAlt }}>
-            ▶
-          </button>
-        </div>
       </header>
 
+      {/* Drawing tools toolbar */}
+      <div className="h-[36px] w-full border-b shrink-0 z-20 flex items-center gap-1 px-2 overflow-x-auto" style={{ backgroundColor: theme.panelAlt, borderColor: theme.border }}>
+        <span className="text-[10px] font-semibold tracking-wider uppercase ml-1" style={{ color: theme.muted }}>Draw:</span>
+        {[
+          { id: null as string | null, label: 'Cursor' },
+          { id: 'trend-line', label: 'Trend' },
+          { id: 'horizontal-line', label: 'H-Line' },
+          { id: 'vertical-line', label: 'V-Line' },
+          { id: 'rectangle', label: 'Box' },
+          { id: 'arrow', label: 'Arrow' },
+          { id: 'long-position', label: 'Long SL→TP' },
+          { id: 'short-position', label: 'Short SL→TP' },
+          { id: 'fib-retracement', label: 'Fib' },
+          { id: 'measure', label: 'Measure' },
+        ].map(tool => (
+          <button
+            key={tool.id ?? 'cursor'}
+            onClick={() => { setActiveTool(tool.id ?? null); chartRef.current?.setActiveTool(tool.id ?? null); }}
+            className="px-2 h-[30px] text-[11px] font-medium cursor-pointer flex items-center gap-1" style={{
+              backgroundColor: activeTool === tool.id ? theme.accent : 'transparent',
+              color: activeTool === tool.id ? '#ffffff' : theme.muted,
+              border: activeTool === tool.id ? `1px solid ${theme.accent}` : '1px solid transparent',
+            }}
+          >
+            {tool.label}
+          </button>
+        ))}
+        <div className="w-px h-5 bg-[#1f2633] mx-1" />
+        <button onClick={() => { chartRef.current?.undo(); }} title="Undo" className="p-1 cursor-pointer" style={{ color: theme.muted }}>
+          ↩
+        </button>
+        <button onClick={() => { chartRef.current?.redo(); }} title="Redo" className="p-1 cursor-pointer" style={{ color: theme.muted }}>
+          ↪
+        </button>
+        <button onClick={() => { chartRef.current?.deleteSelected(); }} title="Delete selected" className="p-1 cursor-pointer" style={{ color: theme.bear }}>
+          ×
+        </button>
+        <button onClick={() => { chartRef.current?.toggleEraser(); }} title="Eraser" className={`p-1 cursor-pointer`} style={{ color: chartRef.current?.isErasing() ? theme.accent : theme.muted }}>
+          Eraser
+        </button>
+      </div>
+
       <div className="flex-1 flex overflow-hidden min-h-0">
-        <LeftRail activeTool={activeTool} onToolSelect={setActiveTool} magnetMode={magnetMode} onMagnetToggle={() => setMagnetMode(m => !m)} onClearDrawings={() => {}} theme={theme} />
+        <LeftRail activeTool={activeTool ?? 'crosshair'} onToolSelect={setActiveTool} magnetMode={magnetMode} onMagnetToggle={() => setMagnetMode(m => !m)} onClearDrawings={() => {}} theme={theme} />
 
         <main className="flex-1 flex flex-col min-w-0 min-h-0 overflow-hidden">
           <div className="flex-1 relative min-h-[200px] overflow-hidden cursor-crosshair" style={{ backgroundColor: theme.bg }}>

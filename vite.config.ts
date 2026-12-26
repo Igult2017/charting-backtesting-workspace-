@@ -6,7 +6,7 @@ export default defineConfig({
   plugins: [react()],
   resolve: {
     alias: {
-      'openalgo-charts': path.resolve(__dirname, './openalgo-charts/src/index.ts'),
+      'openalgo-charts': path.resolve(__dirname, './openalgo-charts/src'),
     },
   },
   server: {
