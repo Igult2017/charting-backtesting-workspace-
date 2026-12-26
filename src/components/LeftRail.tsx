@@ -20,11 +20,12 @@ interface LeftRailProps {
   magnetMode: boolean;
   onMagnetToggle: () => void;
   onClearDrawings: () => void;
+  theme: { panel: string; border: string; muted: string; text: string; accent: string; bull: string; bear: string };
 }
 
-export default function LeftRail({ activeTool, onToolSelect, magnetMode, onMagnetToggle, onClearDrawings }: LeftRailProps) {
+export default function LeftRail({ activeTool, onToolSelect, magnetMode, onMagnetToggle, onClearDrawings, theme }: LeftRailProps) {
   return (
-    <aside className="w-[44px] border-r flex flex-col items-center py-1.5 gap-1 shrink-0 overflow-y-auto" style={{ backgroundColor: '#11151f', borderColor: '#1f2633' }}>
+    <aside className="w-[44px] border-r flex flex-col items-center py-1.5 gap-1 shrink-0 overflow-y-auto" style={{ backgroundColor: theme.panel, borderColor: theme.border }}>
       {DRAWING_TOOLS.map(tool => {
         const Icon = tool.icon;
         const active = activeTool === tool.id;
@@ -33,27 +34,27 @@ export default function LeftRail({ activeTool, onToolSelect, magnetMode, onMagne
             key={tool.id}
             title={tool.label}
             onClick={() => onToolSelect(tool.id)}
-            className="w-[32px] h-[32px] flex items-center justify-center cursor-pointer transition-colors"
-            style={{ backgroundColor: active ? '#2962ff' : 'transparent', color: active ? '#ffffff' : '#78849a' }}
+            className="w-[34px] h-[34px] flex items-center justify-center cursor-pointer transition-colors"
+            style={{ backgroundColor: active ? theme.accent : 'transparent', color: active ? '#ffffff' : theme.muted }}
           >
-            <Icon size={15} strokeWidth={1.75} style={{ color: active ? '#ffffff' : '#78849a' }} />
+            <Icon size={17} strokeWidth={1.75} style={{ color: active ? '#ffffff' : theme.muted }} />
           </button>
         );
       })}
 
-      <div className="w-6 border-b my-1" style={{ borderColor: '#1f2633' }} />
+      <div className="w-6 border-b my-1" style={{ borderColor: theme.border }} />
 
       <button
         title="Magnet Mode (Snap to OHLC)"
         onClick={onMagnetToggle}
-        className="w-[32px] h-[32px] flex items-center justify-center cursor-pointer"
-        style={{ backgroundColor: magnetMode ? '#151b28' : 'transparent', color: magnetMode ? '#2962ff' : '#78849a', border: magnetMode ? '1px solid #2962ff' : '1px solid transparent' }}
+        className="w-[34px] h-[34px] flex items-center justify-center cursor-pointer"
+        style={{ backgroundColor: magnetMode ? '#151b28' : 'transparent', color: magnetMode ? theme.accent : theme.muted, border: magnetMode ? `1px solid ${theme.accent}` : '1px solid transparent' }}
       >
-        <Magnet size={15} style={{ color: magnetMode ? '#2962ff' : '#78849a' }} />
+        <Magnet size={17} style={{ color: magnetMode ? theme.accent : theme.muted }} />
       </button>
 
-      <button title="Clear All Drawings" onClick={onClearDrawings} className="w-[32px] h-[32px] flex items-center justify-center cursor-pointer hover:opacity-80 mt-auto" style={{ color: '#f23645' }}>
-        <Trash2 size={15} style={{ color: '#f23645' }} />
+      <button title="Clear All Drawings" onClick={onClearDrawings} className="w-[34px] h-[34px] flex items-center justify-center cursor-pointer hover:opacity-80 mt-auto" style={{ color: theme.bear }}>
+        <Trash2 size={17} style={{ color: theme.bear }} />
       </button>
     </aside>
   );

@@ -1,5 +1,6 @@
 import { useEffect, useRef, useCallback, useState, useImperativeHandle, forwardRef } from 'react';
-import { createChart, darkTheme, type Chart } from 'openalgo-charts';
+import { createChart, darkTheme, lightTheme, type Chart, type IndicatorApi } from 'openalgo-charts';
+import '../../openalgo-charts/src/indicators/index.ts';
 import { generateCandles } from '../data/candles';
 import { findSymbolOrDefault } from '../data/symbols';
 import { findTimeframeOrDefault } from '../data/timeframes';
@@ -13,11 +14,24 @@ const SERIES_TYPE_MAP: Record<string, string> = {
   area: 'area',
 };
 
+const INDICATOR_LIST = [
+  { id: 'ema', label: 'EMA', pane: 'onchart' },
+  { id: 'bollinger', label: 'Bollinger Bands', pane: 'onchart' },
+  { id: 'macd', label: 'MACD', pane: 'pane' },
+  { id: 'rsi', label: 'RSI', pane: 'pane' },
+  { id: 'vwap', label: 'VWAP', pane: 'onchart' },
+  { id: 'supertrend', label: 'Supertrend', pane: 'onchart' },
+  { id: 'atr', label: 'ATR', pane: 'pane' },
+  { id: 'stochastic', label: 'Stochastic', pane: 'pane' },
+];
+
 interface ChartProps {
   symbolId: string;
   tfId: string;
   chartStyle: 'candles' | 'hollow' | 'line' | 'area';
   useWs?: boolean;
+  themeMode?: 'dark' | 'light';
+  activeIndicators?: string[];
 }
 
 interface Candle {
@@ -42,16 +56,20 @@ export default forwardRef<ChartHandle, ChartProps>(function ChartPanel({
   tfId,
   chartStyle,
   useWs = false,
+  themeMode = 'dark',
+  activeIndicators = [],
 }: ChartProps, ref) {
   const containerRef = useRef<HTMLDivElement>(null);
   const chartRef = useRef<Chart | null>(null);
   const seriesRef = useRef<ReturnType<Chart['addSeries']> | null>(null);
   const wsRef = useRef<WsReplayFeed | null>(null);
   const barsRef = useRef<Candle[]>([]);
+  const indicatorRefs = useRef<Map<string, IndicatorApi>>(new Map());
   const [isPlaying, setIsPlaying] = useState(false);
 
   const symbol = findSymbolOrDefault(symbolId);
   const tf = findTimeframeOrDefault(tfId);
+  const theme = themeMode === 'light' ? lightTheme : darkTheme;
 
   const setData = useCallback((bars: Candle[]) => {
     barsRef.current = bars;
@@ -94,7 +112,7 @@ export default forwardRef<ChartHandle, ChartProps>(function ChartPanel({
     const el = containerRef.current;
     if (!el) return;
     const chart = createChart(el, {
-      theme: darkTheme,
+      theme,
       priceAxisWidth: 74,
       timeAxisHeight: 26,
       crosshairMode: 'normal',
@@ -110,6 +128,16 @@ export default forwardRef<ChartHandle, ChartProps>(function ChartPanel({
 
     const candles = generateCandles(symbol, tf, 220);
     setData(candles);
+
+    // Apply active indicators
+    activeIndicators.forEach(id => {
+      const existing = indicatorRefs.current.get(id);
+      if (existing) return;
+      const info = INDICATOR_LIST.find(i => i.id === id);
+      if (!info) return;
+      const api = chart.addIndicator(id, {}, { paneIndex: info.pane === 'pane' ? 1 : 0 });
+      indicatorRefs.current.set(id, api);
+    });
 
     if (useWs) {
       const ws = new WsReplayFeed();
@@ -136,10 +164,11 @@ export default forwardRef<ChartHandle, ChartProps>(function ChartPanel({
       chart.destroy();
       chartRef.current = null;
       seriesRef.current = null;
+      indicatorRefs.current.clear();
     };
   }, []);
 
-  // Re-subscribe when symbol/timeframe changes
+  // Re-subscribe when symbol/timeframe/theme changes
   useEffect(() => {
     const chart = chartRef.current;
     const series = seriesRef.current;
@@ -147,13 +176,36 @@ export default forwardRef<ChartHandle, ChartProps>(function ChartPanel({
     chart.setSeriesType(series, SERIES_TYPE_MAP[chartStyle] as any);
     const candles = generateCandles(symbol, tf, 220);
     setData(candles);
-    // Re-subscribe feed
     feed.setSymbol(symbolId);
     feed.setTimeframe(tfId);
   }, [symbolId, tfId, chartStyle, setData]);
 
+  // Apply / remove indicators when the active list changes
+  useEffect(() => {
+    const chart = chartRef.current;
+    if (!chart) return;
+
+    // Remove indicators no longer active
+    indicatorRefs.current.forEach((api, id) => {
+      if (!activeIndicators.includes(id)) {
+        api.remove();
+        indicatorRefs.current.delete(id);
+      }
+    });
+
+    // Add newly active indicators
+    activeIndicators.forEach(id => {
+      const existing = indicatorRefs.current.get(id);
+      if (existing) return;
+      const info = INDICATOR_LIST.find(i => i.id === id);
+      if (!info) return;
+      const api = chart.addIndicator(id, {}, { paneIndex: info.pane === 'pane' ? 1 : 0 });
+      indicatorRefs.current.set(id, api);
+    });
+  }, [activeIndicators, chartRef.current]);
+
   return (
-    <div ref={containerRef} className="relative w-full h-full bg-[#0b0e14] overflow-hidden">
+    <div ref={containerRef} className="relative w-full h-full overflow-hidden" style={{ backgroundColor: themeMode === 'light' ? '#f8fafc' : '#0b0e14' }}>
     </div>
   );
 });

@@ -9,6 +9,7 @@ interface BacktestPanelProps {
   bid: number;
   ask: number;
   onResult: (result: BacktestResult) => void;
+  theme: { panel: string; panelAlt: string; border: string; muted: string; text: string; accent: string; bull: string; bear: string };
 }
 
 export default function BacktestPanel({
@@ -18,6 +19,7 @@ export default function BacktestPanel({
   bid,
   ask,
   onResult,
+  theme,
 }: BacktestPanelProps) {
   const [params, setParams] = useState<StrategyParams>({
     fastPeriod: 20,
@@ -35,7 +37,6 @@ export default function BacktestPanel({
     setError(null);
     setIsRunning(true);
 
-    // Use setTimeout to allow UI to update loading state before blocking calculation
     setTimeout(() => {
       try {
         const bts = bars.map(b => ({
@@ -60,89 +61,89 @@ export default function BacktestPanel({
   };
 
   return (
-    <aside className="w-[320px] border-l flex flex-col shrink-0 overflow-hidden" style={{ backgroundColor: '#11151f', borderColor: '#1f2633' }}>
-      <div className="h-[34px] border-b shrink-0 flex items-center justify-between px-2" style={{ borderColor: '#1f2633' }}>
-        <span className="text-xs font-bold" style={{ color: '#e2e8f0' }}>Backtest</span>
+    <aside className="w-[320px] border-l flex flex-col shrink-0 overflow-hidden" style={{ backgroundColor: theme.panel, borderColor: theme.border }}>
+      <div className="h-[36px] border-b shrink-0 flex items-center justify-between px-2" style={{ borderColor: theme.border }}>
+        <span className="text-xs font-bold" style={{ color: theme.text }}>Backtest</span>
       </div>
 
       <div className="flex-1 overflow-y-auto p-3 space-y-3">
         {error && (
-          <div className="p-2 text-[10px] text-red-400 bg-red-400/10 border border-red-400/20">
+          <div className="p-2 text-[11px] text-red-400 bg-red-400/10 border border-red-400/20">
             {error}
           </div>
         )}
 
         <div className="space-y-2">
-          <label className="text-[10px] uppercase tracking-wider font-semibold" style={{ color: '#78849a' }}>Strategy</label>
-          <select className="w-full px-2 py-1.5 text-xs border outline-none" style={{ backgroundColor: '#0b0e14', borderColor: '#1f2633', color: '#e2e8f0' }}>
+          <label className="text-[11px] uppercase tracking-wider font-semibold" style={{ color: theme.muted }}>Strategy</label>
+          <select className="w-full px-2 py-1.5 text-xs border outline-none" style={{ backgroundColor: theme.panelAlt, borderColor: theme.border, color: theme.text }}>
             <option>EMA Crossover</option>
           </select>
         </div>
 
         <div className="space-y-2">
-          <label className="text-[10px] uppercase tracking-wider font-semibold" style={{ color: '#78849a' }}>Parameters</label>
+          <label className="text-[11px] uppercase tracking-wider font-semibold" style={{ color: theme.muted }}>Parameters</label>
           <div className="grid grid-cols-2 gap-2">
             <div className="flex flex-col gap-1">
-              <label className="text-[9px]" style={{ color: '#78849a' }}>Fast EMA</label>
-              <input type="number" value={params.fastPeriod} onChange={e => setParams({ ...params, fastPeriod: parseInt(e.target.value) || 20 })} className="w-full px-1.5 py-1 text-xs border outline-none" style={{ backgroundColor: '#0b0e14', borderColor: '#1f2633', color: '#e2e8f0' }} />
+              <label className="text-[10px]" style={{ color: theme.muted }}>Fast EMA</label>
+              <input type="number" value={params.fastPeriod} onChange={e => setParams({ ...params, fastPeriod: parseInt(e.target.value) || 20 })} className="w-full px-1.5 py-1 text-xs border outline-none" style={{ backgroundColor: theme.panelAlt, borderColor: theme.border, color: theme.text }} />
             </div>
             <div className="flex flex-col gap-1">
-              <label className="text-[9px]" style={{ color: '#78849a' }}>Slow EMA</label>
-              <input type="number" value={params.slowPeriod} onChange={e => setParams({ ...params, slowPeriod: parseInt(e.target.value) || 50 })} className="w-full px-1.5 py-1 text-xs border outline-none" style={{ backgroundColor: '#0b0e14', borderColor: '#1f2633', color: '#e2e8f0' }} />
+              <label className="text-[10px]" style={{ color: theme.muted }}>Slow EMA</label>
+              <input type="number" value={params.slowPeriod} onChange={e => setParams({ ...params, slowPeriod: parseInt(e.target.value) || 50 })} className="w-full px-1.5 py-1 text-xs border outline-none" style={{ backgroundColor: theme.panelAlt, borderColor: theme.border, color: theme.text }} />
             </div>
             <div className="flex flex-col gap-1">
-              <label className="text-[9px]" style={{ color: '#78849a' }}>Lots</label>
-              <input type="number" step="0.1" value={params.lots} onChange={e => setParams({ ...params, lots: parseFloat(e.target.value) || 1 })} className="w-full px-1.5 py-1 text-xs border outline-none" style={{ backgroundColor: '#0b0e14', borderColor: '#1f2633', color: '#e2e8f0' }} />
+              <label className="text-[10px]" style={{ color: theme.muted }}>Lots</label>
+              <input type="number" step="0.1" value={params.lots} onChange={e => setParams({ ...params, lots: parseFloat(e.target.value) || 1 })} className="w-full px-1.5 py-1 text-xs border outline-none" style={{ backgroundColor: theme.panelAlt, borderColor: theme.border, color: theme.text }} />
             </div>
             <div className="flex flex-col gap-1">
-              <label className="text-[9px]" style={{ color: '#78849a' }}>SL Pips</label>
-              <input type="number" value={params.stopLossPips ?? 0} onChange={e => setParams({ ...params, stopLossPips: parseInt(e.target.value) || null })} className="w-full px-1.5 py-1 text-xs border outline-none" style={{ backgroundColor: '#0b0e14', borderColor: '#1f2633', color: '#e2e8f0' }} />
+              <label className="text-[10px]" style={{ color: theme.muted }}>SL Pips</label>
+              <input type="number" value={params.stopLossPips ?? 0} onChange={e => setParams({ ...params, stopLossPips: parseInt(e.target.value) || null })} className="w-full px-1.5 py-1 text-xs border outline-none" style={{ backgroundColor: theme.panelAlt, borderColor: theme.border, color: theme.text }} />
             </div>
             <div className="flex flex-col gap-1">
-              <label className="text-[9px]" style={{ color: '#78849a' }}>TP Pips</label>
-              <input type="number" value={params.takeProfitPips ?? 0} onChange={e => setParams({ ...params, takeProfitPips: parseInt(e.target.value) || null })} className="w-full px-1.5 py-1 text-xs border outline-none" style={{ backgroundColor: '#0b0e14', borderColor: '#1f2633', color: '#e2e8f0' }} />
+              <label className="text-[10px]" style={{ color: theme.muted }}>TP Pips</label>
+              <input type="number" value={params.takeProfitPips ?? 0} onChange={e => setParams({ ...params, takeProfitPips: parseInt(e.target.value) || null })} className="w-full px-1.5 py-1 text-xs border outline-none" style={{ backgroundColor: theme.panelAlt, borderColor: theme.border, color: theme.text }} />
             </div>
           </div>
         </div>
 
         <div className="mt-4">
-          <button onClick={runBacktestClicked} disabled={isRunning} className="w-full py-2 text-xs font-bold border cursor-pointer hover:opacity-90 disabled:opacity-50" style={{ backgroundColor: isRunning ? '#1f2633' : '#2962ff', color: '#fff', borderColor: '#1f2633' }}>
+          <button onClick={runBacktestClicked} disabled={isRunning} className="w-full py-2 text-xs font-bold border cursor-pointer hover:opacity-90 disabled:opacity-50" style={{ backgroundColor: isRunning ? theme.border : theme.accent, color: '#fff', borderColor: theme.border }}>
             {isRunning ? <Square size={14} /> : <Play size={14} />} Run Backtest
           </button>
         </div>
 
         {result && (
           <div className="mt-4 border-t pt-3 space-y-2">
-            <label className="text-[10px] uppercase tracking-wider font-semibold" style={{ color: '#78849a' }}>Results</label>
+            <label className="text-[11px] uppercase tracking-wider font-semibold" style={{ color: theme.muted }}>Results</label>
             <div className="grid grid-cols-2 gap-1 text-xs">
               <div>
-                <div className="text-[10px]" style={{ color: '#78849a' }}>Total P&L</div>
-                <div className="font-semibold" style={{ color: result.totalPnl >= 0 ? '#089981' : '#f23645' }}>
+                <div className="text-[11px]" style={{ color: theme.muted }}>Total P&L</div>
+                <div className="font-semibold" style={{ color: result.totalPnl >= 0 ? theme.bull : theme.bear }}>
                   ${result.totalPnl.toFixed(2)}
                 </div>
               </div>
               <div>
-                <div className="text-[10px]" style={{ color: '#78849a' }}>Max DD%</div>
-                <div className="font-semibold" style={{ color: '#f23645' }}>{result.maxDrawdownPct.toFixed(2)}%</div>
+                <div className="text-[11px]" style={{ color: theme.muted }}>Max DD%</div>
+                <div className="font-semibold" style={{ color: theme.bear }}>{result.maxDrawdownPct.toFixed(2)}%</div>
               </div>
               <div>
-                <div className="text-[10px]" style={{ color: '#78849a' }}>Win Rate</div>
-                <div className="font-semibold" style={{ color: '#e2e8f0' }}>{result.winRate.toFixed(1)}%</div>
+                <div className="text-[11px]" style={{ color: theme.muted }}>Win Rate</div>
+                <div className="font-semibold" style={{ color: theme.text }}>{result.winRate.toFixed(1)}%</div>
               </div>
               <div>
-                <div className="text-[10px]" style={{ color: '#78849a' }}>Profit Factor</div>
-                <div className="font-semibold" style={{ color: '#e2e8f0' }}>{result.profitFactor.toFixed(2)}</div>
+                <div className="text-[11px]" style={{ color: theme.muted }}>Profit Factor</div>
+                <div className="font-semibold" style={{ color: theme.text }}>{result.profitFactor.toFixed(2)}</div>
               </div>
               <div>
-                <div className="text-[10px]" style={{ color: '#78849a' }}>Trades</div>
-                <div className="font-semibold" style={{ color: '#e2e8f0' }}>{result.totalTrades}</div>
+                <div className="text-[11px]" style={{ color: theme.muted }}>Trades</div>
+                <div className="font-semibold" style={{ color: theme.text }}>{result.totalTrades}</div>
               </div>
               <div>
-                <div className="text-[10px]" style={{ color: '#78849a' }}>Expectancy R</div>
-                <div className="font-semibold" style={{ color: '#e2e8f0' }}>{result.expectancyR.toFixed(2)}</div>
+                <div className="text-[11px]" style={{ color: theme.muted }}>Expectancy R</div>
+                <div className="font-semibold" style={{ color: theme.text }}>{result.expectancyR.toFixed(2)}</div>
               </div>
             </div>
-            <div className="text-[9px] text-muted-foreground mt-1" style={{ color: '#78849a' }}>
+            <div className="text-[10px] mt-1" style={{ color: theme.muted }}>
               {result.metadata.symbol} {result.metadata.timeframe} • {result.metadata.barsCount} bars
             </div>
           </div>
@@ -150,12 +151,12 @@ export default function BacktestPanel({
       </div>
 
       {result && (
-        <div className="border-t p-3 shrink-0" style={{ borderColor: '#1f2633', backgroundColor: '#0b0e14' }}>
-          <label className="text-[10px] uppercase tracking-wider font-semibold mb-2 block" style={{ color: '#78849a' }}>Recent Trades</label>
+        <div className="border-t p-3 shrink-0" style={{ borderColor: theme.border, backgroundColor: theme.panelAlt }}>
+          <label className="text-[11px] uppercase tracking-wider font-semibold mb-2 block" style={{ color: theme.muted }}>Recent Trades</label>
           <div className="max-h-48 overflow-y-auto">
-            <table className="w-full text-[9px] border-collapse">
+            <table className="w-full text-[10px] border-collapse">
               <thead>
-                <tr className="text-left" style={{ color: '#78849a' }}>
+                <tr className="text-left" style={{ color: theme.muted }}>
                   <th className="pb-1">Side</th>
                   <th className="pb-1 text-right">P&L</th>
                   <th className="pb-1 text-right">R</th>
@@ -163,10 +164,10 @@ export default function BacktestPanel({
               </thead>
               <tbody>
                 {result.trades.slice(-10).map(t => (
-                  <tr key={t.id} className="border-t" style={{ borderColor: '#1f2633' }}>
-                    <td className="py-1" style={{ color: t.side === 'BUY' ? '#089981' : '#f23645' }}>{t.side}</td>
-                    <td className="py-1 text-right" style={{ color: t.pnl >= 0 ? '#089981' : '#f23645' }}>{t.pnl >= 0 ? '+' : ''}${t.pnl.toFixed(2)}</td>
-                    <td className="py-1 text-right" style={{ color: '#78849a' }}>{t.r_multiple >= 0 ? '+' : ''}${t.r_multiple.toFixed(2)}</td>
+                  <tr key={t.id} className="border-t" style={{ borderColor: theme.border }}>
+                    <td className="py-1" style={{ color: t.side === 'BUY' ? theme.bull : theme.bear }}>{t.side}</td>
+                    <td className="py-1 text-right" style={{ color: t.pnl >= 0 ? theme.bull : theme.bear }}>{t.pnl >= 0 ? '+' : ''}${t.pnl.toFixed(2)}</td>
+                    <td className="py-1 text-right" style={{ color: theme.muted }}>{t.r_multiple >= 0 ? '+' : ''}${t.r_multiple.toFixed(2)}</td>
                   </tr>
                 ))}
               </tbody>
