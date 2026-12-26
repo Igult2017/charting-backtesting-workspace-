@@ -153,6 +153,7 @@ export default forwardRef<ChartHandle, ChartProps>(function ChartPanel({
       priceAxisWidth: 74,
       timeAxisHeight: 26,
       crosshairMode: 'normal',
+      crosshairSnapToBar: true,
       zoomAnchor: 'right',
       animZoom: true,
       navigation: {
@@ -160,6 +161,11 @@ export default forwardRef<ChartHandle, ChartProps>(function ChartPanel({
         zoomEnabled: true,
         mousePan: 'both',
         defaultVisibleBars: 0,
+      },
+      axisChrome: {
+        sessionClock: true,
+        barCountdown: true,
+        clock: () => Date.now() / 1000,
       },
     });
     chartRef.current = chart;
