@@ -2,20 +2,22 @@ import { useState, useEffect, useRef, useCallback } from 'react';
 import Chart, { ChartHandle } from './components/Chart';
 import LeftRail from './components/LeftRail';
 import BottomPane from './components/BottomPane';
+import BacktestPanel from './components/BacktestPanel';
+import { BacktestResult } from './lib/backtest';
 
 const SYMBOLS = [
-  { id: 'EURUSD', name: 'EUR/USD', category: 'FX' },
-  { id: 'GBPUSD', name: 'GBP/USD', category: 'FX' },
-  { id: 'XAUUSD', name: 'XAU/USD', category: 'METALS' },
-  { id: 'NAS100', name: 'NAS100', category: 'INDEX' },
-  { id: 'BTCUSD', name: 'BTC/USD', category: 'CRYPTO' },
+  { id: 'EURUSD', name: 'EUR/USD', category: 'FX', digits: 5, pip: 0.0001 },
+  { id: 'GBPUSD', name: 'GBP/USD', category: 'FX', digits: 5, pip: 0.0001 },
+  { id: 'XAUUSD', name: 'XAU/USD', category: 'METALS', digits: 2, pip: 0.1 },
+  { id: 'NAS100', name: 'NAS100', category: 'INDEX', digits: 2, pip: 1.0 },
+  { id: 'BTCUSD', name: 'BTC/USD', category: 'CRYPTO', digits: 2, pip: 1.0 },
 ];
 
 const TIMEFRAMES = ['1m', '5m', '15m', '1H', '4H', '1D', '1W'];
 
 export default function App() {
   const [themeMode, setThemeMode] = useState<'dark' | 'light'>('dark');
-  const [activeSymbolId, setActiveSymbolId] = useState('EURUSD');
+  const [activeSymbolId] = useState('EURUSD');
   const [activeTfId, setActiveTfId] = useState('15m');
   const [chartStyle, setChartStyle] = useState<'candles' | 'hollow' | 'line' | 'area'>('candles');
   const [rightSidebarOpen, setRightSidebarOpen] = useState(true);
@@ -24,7 +26,7 @@ export default function App() {
   const [activeTool, setActiveTool] = useState('crosshair');
   const [magnetMode, setMagnetMode] = useState(false);
   const [useWs, setUseWs] = useState(false);
-  const [isPlaying, setIsPlaying] = useState(false);
+  const [backtestResult, setBacktestResult] = useState<BacktestResult | null>(null);
 
   const chartRef = useRef<ChartHandle | null>(null);
 
@@ -37,50 +39,18 @@ export default function App() {
     return () => {};
   }, []);
 
+  const symbol = SYMBOLS.find(s => s.id === activeSymbolId) || SYMBOLS[0];
   const t = themeMode === 'dark'
     ? { bg: '#0b0e14', panel: '#11151f', panelAlt: '#151b28', border: '#1f2633', text: '#e2e8f0', muted: '#78849a', accent: '#2962ff', bull: '#089981', bear: '#f23645' }
     : { bg: '#f8fafc', panel: '#ffffff', panelAlt: '#f1f5f9', border: '#e2e8f0', text: '#0f172a', muted: '#64748b', accent: '#2962ff', bull: '#089981', bear: '#f23645' };
 
-  const watchlistRows = SYMBOLS.map(s => ({
-    id: s.id,
-    name: s.name,
-    category: s.category,
-    bid: s.id === 'EURUSD' ? 1.08420 : s.id === 'GBPUSD' ? 1.26840 : s.id === 'XAUUSD' ? 2642.50 : s.id === 'NAS100' ? 21480.25 : 96420.00,
-    ask: s.id === 'EURUSD' ? 1.08432 : s.id === 'GBPUSD' ? 1.26855 : s.id === 'XAUUSD' ? 2642.82 : s.id === 'NAS100' ? 21481.75 : 96438.00,
-    chgPct: 0,
-    active: s.id === activeSymbolId,
-    onClick: () => setActiveSymbolId(s.id),
-  }));
-
-  const togglePlay = useCallback(() => {
-    if (isPlaying) {
-      chartRef.current?.pause();
-      setIsPlaying(false);
-    } else {
-      chartRef.current?.play(10);
-      setIsPlaying(true);
-    }
-  }, [isPlaying]);
-
-  const handleKeyDown = useCallback((e: KeyboardEvent) => {
-    if (e.code === 'Space') {
-      e.preventDefault();
-      togglePlay();
-    } else if (e.code === 'ArrowRight') {
-      e.preventDefault();
-      chartRef.current?.stepBar();
-    }
-  }, [togglePlay]);
-
-  useEffect(() => {
-    window.addEventListener('keydown', handleKeyDown);
-    return () => window.removeEventListener('keydown', handleKeyDown);
-  }, [handleKeyDown]);
+  const handleBacktestResult = useCallback((result: BacktestResult) => {
+    setBacktestResult(result);
+  }, []);
 
   return (
     <div className="h-screen w-screen overflow-hidden flex flex-col select-none" style={{ fontFamily: "'Jost', sans-serif", backgroundColor: t.bg, color: t.text }}>
       <style>{`
-        .dtb-tabular { font-variant-numeric: tabular-nums; }
         * { box-sizing: border-box; border-radius: 0px !important; box-shadow: none !important; }
         ::-webkit-scrollbar { width: 5px; height: 5px; }
         ::-webkit-scrollbar-track { background: transparent; }
@@ -105,9 +75,7 @@ export default function App() {
           ))}
           <button onClick={() => setChartStyle('candles')} className="px-2 h-[28px] text-[11px] font-medium cursor-pointer" style={{ backgroundColor: chartStyle === 'candles' ? t.panelAlt : 'transparent', color: chartStyle === 'candles' ? t.text : t.muted, border: chartStyle === 'candles' ? `1px solid ${t.border}` : '1px solid transparent' }}>Candles</button>
           <button onClick={() => setChartStyle('line')} className="px-2 h-[28px] text-[11px] font-medium cursor-pointer" style={{ backgroundColor: chartStyle === 'line' ? t.panelAlt : 'transparent', color: chartStyle === 'line' ? t.text : t.muted, border: chartStyle === 'line' ? `1px solid ${t.border}` : '1px solid transparent' }}>Line</button>
-          <button onClick={() => setUseWs(v => !v)} className="px-2 h-[28px] text-[11px] font-medium cursor-pointer" style={{ backgroundColor: useWs ? t.accent : 'transparent', color: '#ffffff' }} title="WebSocket replay">
-            WS
-          </button>
+          <button onClick={() => setUseWs(v => !v)} className="px-2 h-[28px] text-[11px] font-medium cursor-pointer" style={{ backgroundColor: useWs ? t.accent : 'transparent', color: '#ffffff' }} title="WebSocket replay">WS</button>
           <button onClick={() => setThemeMode(m => m === 'dark' ? 'light' : 'dark')} className="p-1.5 cursor-pointer hover:opacity-80" style={{ color: t.text }} title="Toggle theme">
             {themeMode === 'dark' ? <svg className="w-5 h-5" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path strokeLinecap="round" strokeLinejoin="round" strokeWidth="1.5" d="M12 3v1m0 16v1m9-9h-1M4 12H3m15.364 6.364l-.707-.707M6.343 6.343l-.707-.707m12.728 0l-.707.707M6.343 17.657l-.707.707M16 12a4 4 0 11-8 0 4 4 0 018 0z" /></svg> : <svg className="w-5 h-5" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path strokeLinecap="round" strokeLinejoin="round" strokeWidth="1.5" d="M20.354 15.354A9 9 0 018.646 3.646 9.003 9.003 0 0012 21a9.003 9.003 0 008.354-5.646z" /></svg>}
           </button>
@@ -116,9 +84,8 @@ export default function App() {
           </button>
         </div>
         <div className="flex items-center h-full gap-1 shrink-0">
-          <button onClick={togglePlay} title={isPlaying ? 'Pause' : 'Play'} className="flex items-center gap-1.5 px-2 h-[28px] text-[11px] font-semibold border cursor-pointer" style={{ borderColor: t.border, color: isPlaying ? t.bull : t.muted, backgroundColor: t.panelAlt }}>
-            {isPlaying ? '||' : '▶'}
-            <span className="hidden sm:inline">{isPlaying ? 'LIVE' : 'PAUSED'}</span>
+          <button onClick={() => {}} title="Play/Pause" className="flex items-center gap-1.5 px-2 h-[28px] text-[11px] font-semibold border cursor-pointer" style={{ borderColor: t.border, color: t.muted, backgroundColor: t.panelAlt }}>
+            ▶
           </button>
         </div>
       </header>
@@ -135,30 +102,53 @@ export default function App() {
         </main>
 
         {rightSidebarOpen && (
-          <aside className="w-[280px] border-l flex flex-col shrink-0 overflow-hidden" style={{ backgroundColor: t.panel, borderColor: t.border }}>
+          <aside className="w-[320px] border-l flex flex-col shrink-0 overflow-hidden" style={{ backgroundColor: t.panel, borderColor: t.border }}>
             <div className="h-[34px] grid grid-cols-3 border-b shrink-0" style={{ borderColor: t.border }}>
               {['Watchlist', 'Objects', 'Alerts'].map((label, i) => (
                 <button key={label} className="text-[11px] font-semibold border-b-2 cursor-pointer" style={{ borderColor: i === 0 ? t.accent : 'transparent', color: i === 0 ? t.text : t.muted }}>{label}</button>
               ))}
             </div>
             <div className="flex-1 flex flex-col min-h-0 overflow-hidden">
-              <div className="grid grid-cols-4 px-2.5 py-1.5 text-[10px] font-semibold border-b" style={{ borderColor: t.border, color: t.muted }}>
-                <span>Symbol</span><span className="text-right">Bid</span><span className="text-right">Ask</span><span className="text-right">Chg %</span>
-              </div>
-              <div className="flex-1 overflow-y-auto">
-                {watchlistRows.map(row => (
-                  <div key={row.id} onClick={row.onClick} className="grid grid-cols-4 items-center px-2.5 py-2 text-[11px] border-b cursor-pointer" style={{ borderBottomColor: t.border, backgroundColor: row.active ? t.panelAlt : 'transparent', borderLeftWidth: '2px', borderLeftStyle: 'solid', borderLeftColor: row.active ? t.accent : 'transparent' }}>
-                    <div className="font-semibold truncate" style={{ color: t.text }}>{row.name}</div>
-                    <div className="text-right font-medium" style={{ color: t.text }}>{row.bid.toFixed(5)}</div>
-                    <div className="text-right" style={{ color: t.muted }}>{row.ask.toFixed(5)}</div>
-                    <div className="text-right font-semibold" style={{ color: t.bull }}>{row.chgPct >= 0 ? '+' : ''}{row.chgPct.toFixed(2)}%</div>
-                  </div>
-                ))}
-              </div>
+              <BacktestPanel symbol={activeSymbolId} bars={[]} pip={symbol.pip} onResult={handleBacktestResult} />
             </div>
           </aside>
         )}
       </div>
+
+      {backtestResult && (
+        <div className="fixed bottom-4 right-4 w-[340px] bg-[#11151f] border border-[#1f2633] p-3 rounded-none shadow-none z-50" style={{ color: t.text }}>
+          <div className="flex items-center justify-between mb-2">
+            <span className="text-xs font-bold" style={{ color: t.accent }}>Backtest Results</span>
+            <button onClick={() => setBacktestResult(null)} className="p-1 hover:opacity-80" style={{ color: t.muted }}>✕</button>
+          </div>
+          <div className="grid grid-cols-2 gap-2 text-xs mb-2">
+            <div>
+              <div className="text-[10px]" style={{ color: t.muted }}>Net P&L</div>
+              <div className="font-semibold" style={{ color: backtestResult.totalPnl >= 0 ? t.bull : t.bear }}>
+                ${backtestResult.totalPnl.toFixed(2)}
+              </div>
+            </div>
+            <div>
+              <div className="text-[10px]" style={{ color: t.muted }}>Max DD%</div>
+              <div className="font-semibold" style={{ color: t.bear }}>{backtestResult.maxDrawdownPct.toFixed(2)}%</div>
+            </div>
+            <div>
+              <div className="text-[10px]" style={{ color: t.muted }}>Win Rate</div>
+              <div className="font-semibold" style={{ color: t.text }}>{backtestResult.winRate.toFixed(1)}%</div>
+            </div>
+            <div>
+              <div className="text-[10px]" style={{ color: t.muted }}>Trades</div>
+              <div className="font-semibold" style={{ color: t.text }}>{backtestResult.totalTrades}</div>
+            </div>
+          </div>
+          <div className="h-[200px] relative overflow-hidden">
+            <canvas className="w-full h-full block" />
+          </div>
+          <div className="text-[9px] mt-1" style={{ color: t.muted }}>
+            Equity curve canvas (render below)
+          </div>
+        </div>
+      )}
     </div>
   );
 }

@@ -21,7 +21,7 @@ class Session(Enum):
 def session_from_utc_hour(utc_hour: int) -> Session:
     if 0 <= utc_hour <= 7:
         return Session.TOKYO
-    if 8 <= utc_hour <= 12:
+    if 8 <= utc_hour <= 16:
         return Session.LONDON
     if 13 <= utc_hour <= 21:
         return Session.NEW_YORK

@@ -1,9 +1,5 @@
-//! bt-data: partition index + binary-search jump over historical bars.
-//!
-//! The Phase 1 pipeline writes CanonicalBar Parquet. bt-data's index layer
-//! (seek / window) is toolchain-independent; the Parquet byte-decoder wires in
-//! here once a stable arrow/parquet version is pinned. A newline-delimited JSON
-//! reader is provided so the engine runs immediately against exported bars.
+//! bt-data: data reader, partition index, binary-search jump over historical bars.
+//! Reads JSONL bar files (produced by the pipeline / export) and CSV user imports.
 
 use bt_core::Bar;
 use serde::Deserialize;
@@ -47,10 +43,35 @@ pub fn load_jsonl<P: AsRef<Path>>(path: P) -> Result<Vec<Bar>, Box<dyn std::erro
     Ok(bars)
 }
 
-/// Placeholder for the Parquet partition reader (CanonicalBar schema).
-/// Returns an error directing to the parquet path until the decoder is wired.
-pub fn load_partition<P: AsRef<Path>>(_path: P) -> Result<Vec<Bar>, Box<dyn std::error::Error>> {
-    Err("Parquet reader not yet wired: use load_jsonl, or pin a stable arrow/parquet version and implement ColumnValue decoding here.".into())
+/// Load bars from a CSV file with header: time_ms,open,high,low,close,volume
+pub fn load_csv<P: AsRef<Path>>(path: P) -> Result<Vec<Bar>, Box<dyn std::error::Error>> {
+    let file = File::open(path)?;
+    let reader = BufReader::new(file);
+    let mut lines = reader.lines();
+    // Skip header
+    let _ = lines.next();
+    let mut bars: Vec<Bar> = Vec::new();
+    for line in lines {
+        let line = line?;
+        let line = line.trim();
+        if line.is_empty() {
+            continue;
+        }
+        let parts: Vec<&str> = line.split(',').collect();
+        if parts.len() < 6 {
+            continue;
+        }
+        bars.push(Bar {
+            time_ms: parts[0].parse()?,
+            open: parts[1].parse()?,
+            high: parts[2].parse()?,
+            low: parts[3].parse()?,
+            close: parts[4].parse()?,
+            volume: parts[5].parse()?,
+        });
+    }
+    bars.sort_by_key(|b| b.time_ms);
+    Ok(bars)
 }
 
 /// Binary-search jump: first bar at or after `ts_ms`. Returns insertion index (== len) if past end.
@@ -66,6 +87,35 @@ pub fn window(bars: &[Bar], from_ms: i64, to_ms: i64) -> Vec<Bar> {
     let start = seek(bars, from_ms);
     let end = seek(bars, to_ms).min(bars.len());
     bars[start..end].to_vec()
+}
+
+/// Load all bars from all .jsonl and .csv files under a directory tree, sorted by time.
+pub fn load_partition_tree<P: AsRef<Path>>(root: P) -> Result<Vec<Bar>, Box<dyn std::error::Error>> {
+    let mut all: Vec<Bar> = Vec::new();
+    collect_data_files(root.as_ref(), &mut all)?;
+    Ok(all)
+}
+
+fn collect_data_files(dir: &Path, out: &mut Vec<Bar>) -> Result<(), Box<dyn std::error::Error>> {
+    if dir.is_dir() {
+        for entry in std::fs::read_dir(dir)? {
+            let entry = entry?;
+            let path = entry.path();
+            if path.is_dir() {
+                collect_data_files(&path, out)?;
+            } else {
+                let ext = path.extension().map_or(String::new(), |e| e.to_string_lossy().to_lowercase());
+                if ext == "jsonl" {
+                    let bars = load_jsonl(&path)?;
+                    out.extend(bars);
+                } else if ext == "csv" {
+                    let bars = load_csv(&path)?;
+                    out.extend(bars);
+                }
+            }
+        }
+    }
+    Ok(())
 }
 
 #[cfg(test)]

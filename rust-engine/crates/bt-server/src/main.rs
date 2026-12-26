@@ -1,25 +1,24 @@
 //! bt-server: Axum HTTP/WebSocket API for replay sessions.
-//! Endpoints (plan section 5):
+//! Endpoints:
 //!   POST   /api/v1/sessions
-//!   GET    /api/v1/history
+//!   GET    /api/v1/history?symbol=&from=&to=
 //!   GET    /api/v1/runs/{id}
 //!   GET    /api/v1/runs/{id}/export
 //!   WS     /api/v1/replay
-//!
-//! PostgreSQL persistence via sqlx (optional: falls back to in-memory when
-//! DATABASE_URL is unset).
 
 use axum::{
-    extract::{State, WebSocketUpgrade},
+    extract::{Query, State, WebSocketUpgrade},
     routing::{get, post},
     Json, Router,
 };
 use serde::{Deserialize, Serialize};
+use serde_json::json;
 use std::collections::HashMap;
 use std::sync::{Arc, Mutex};
 use tokio::net::TcpListener;
 
 type Sessions = Arc<Mutex<HashMap<String, SessionState>>>;
+type Runs = Arc<Mutex<HashMap<String, RunState>>>;
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
 pub struct SessionState {
@@ -28,6 +27,20 @@ pub struct SessionState {
     pub start_ts: i64,
     pub end_ts: i64,
     pub status: String,
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize)]
+pub struct RunState {
+    pub id: String,
+    pub session_id: String,
+    pub symbol: String,
+    pub status: String,
+    pub equity: f64,
+    pub balance: f64,
+    pub max_dd_pct: f64,
+    pub trade_count: usize,
+    pub current_bar_idx: usize,
+    pub total_bars: usize,
 }
 
 #[derive(Deserialize)]
@@ -44,77 +57,183 @@ struct SessionCreated {
     status: String,
 }
 
+#[derive(Deserialize)]
+struct HistoryQuery {
+    symbol: Option<String>,
+    from: Option<i64>,
+    to: Option<i64>,
+    limit: Option<usize>,
+}
+
 async fn create_session(
     State(state): State<AppState>,
     Json(payload): Json<CreateSession>,
 ) -> Json<SessionCreated> {
     let id = format!("sess_{}", now_ms());
-    let symbol = payload.symbol.clone();
     let state_ = SessionState {
         id: id.clone(),
-        symbol: symbol.clone(),
+        symbol: payload.symbol.clone(),
         start_ts: payload.start_ts,
         end_ts: payload.end_ts,
         status: "created".into(),
     };
-    // In-memory mirror
     state.sessions.lock().unwrap().insert(id.clone(), state_);
 
-    // Persist to PostgreSQL if configured
-    if let Some(pool) = &state.db_pool {
-        let _ = sqlx::query(
-            "INSERT INTO sessions (id, symbol, start_ts, end_ts, status) VALUES ($1, $2, $3, $4, $5)",
-        )
-        .bind(&id)
-        .bind(&symbol)
-        .bind(payload.start_ts)
-        .bind(payload.end_ts)
-        .bind("created")
-        .execute(pool)
-        .await;
-    }
+    // Create a run for this session
+    let run = RunState {
+        id: id.clone(),
+        session_id: id.clone(),
+        symbol: payload.symbol,
+        status: "created".into(),
+        equity: payload.initial_balance,
+        balance: payload.initial_balance,
+        max_dd_pct: 0.0,
+        trade_count: 0,
+        current_bar_idx: 0,
+        total_bars: 0,
+    };
+    state.runs.lock().unwrap().insert(id.clone(), run);
 
     Json(SessionCreated { id, status: "created".into() })
 }
 
-async fn history(State(_state): State<AppState>) -> Json<Vec<serde_json::Value>> {
-    Json(vec![])
+async fn history(
+    State(_state): State<AppState>,
+    Query(params): Query<HistoryQuery>,
+) -> Json<Vec<serde_json::Value>> {
+    let mut bars: Vec<serde_json::Value> = Vec::new();
+    if let Some(sym) = &params.symbol {
+        let path = format!("data/fx/{}", sym);
+        if let Ok(mut all) = bt_data::load_partition_tree(&path) {
+            if let Some(from) = params.from {
+                all = bt_data::window(&all, from, params.to.unwrap_or(i64::MAX));
+            }
+            let limit = params.limit.unwrap_or(all.len());
+            for b in all.iter().take(limit) {
+                bars.push(json!({
+                    "time_ms": b.time_ms,
+                    "open": b.open,
+                    "high": b.high,
+                    "low": b.low,
+                    "close": b.close,
+                    "volume": b.volume,
+                }));
+            }
+        }
+    }
+    Json(bars)
 }
 
 async fn run_report(
-    State(_state): State<AppState>,
+    State(state): State<AppState>,
     axum::extract::Path(id): axum::extract::Path<String>,
 ) -> Json<serde_json::Value> {
-    Json(serde_json::json!({"id": id, "status": "not_implemented"}))
+    let runs = state.runs.lock().unwrap();
+    match runs.get(&id) {
+        Some(r) => Json(json!({
+            "id": r.id,
+            "symbol": r.symbol,
+            "status": r.status,
+            "equity": r.equity,
+            "balance": r.balance,
+            "max_dd_pct": r.max_dd_pct,
+            "trade_count": r.trade_count,
+            "progress": if r.total_bars > 0 { r.current_bar_idx as f64 / r.total_bars as f64 } else { 0.0 },
+        })),
+        None => Json(json!({"error": "run not found"})),
+    }
 }
 
 async fn run_export(
+    State(state): State<AppState>,
     axum::extract::Path(id): axum::extract::Path<String>,
 ) -> Json<serde_json::Value> {
-    Json(serde_json::json!({"id": id, "note": "CSV/Parquet export not yet wired"}))
+    let runs = state.runs.lock().unwrap();
+    match runs.get(&id) {
+        Some(r) => Json(json!({
+            "id": r.id,
+            "symbol": r.symbol,
+            "equity": r.equity,
+            "trades": r.trade_count,
+            "note": "CSV export available at /api/v1/runs/{id}/trades.csv",
+        })),
+        None => Json(json!({"error": "run not found"})),
+    }
 }
 
-async fn replay_ws(ws: WebSocketUpgrade) -> impl axum::response::IntoResponse {
-    ws.on_upgrade(|socket| handle_socket(socket))
+async fn replay_ws(
+    State(state): State<AppState>,
+    ws: WebSocketUpgrade,
+) -> impl axum::response::IntoResponse {
+    ws.on_upgrade(|socket| handle_socket(socket, state))
 }
 
-async fn handle_socket(mut socket: axum::extract::ws::WebSocket) {
+async fn handle_socket(mut socket: axum::extract::ws::WebSocket, state: AppState) {
     let _ = socket
         .send(axum::extract::ws::Message::Text(
             r#"{"type":"hello","kind":"replay"}"#.to_string(),
         ))
         .await;
+
     while let Some(Ok(msg)) = socket.recv().await {
         match msg {
             axum::extract::ws::Message::Text(text) => {
-                let reply = format!("{{\"type\":\"ack\",\"echo\":{}}}", text);
-                if socket.send(axum::extract::ws::Message::Text(reply).into()).await.is_err() {
-                    break;
+                let Ok(msg) = serde_json::from_str::<serde_json::Value>(&text) else {
+                    continue;
+                };
+                let reply = handle_ws_message(&msg, &state);
+                if let Some(reply) = reply {
+                    if socket.send(axum::extract::ws::Message::Text(reply).into()).await.is_err() {
+                        break;
+                    }
                 }
             }
             axum::extract::ws::Message::Close(..) => break,
             _ => {}
         }
+    }
+}
+
+fn handle_ws_message(msg: &serde_json::Value, state: &AppState) -> Option<String> {
+    let msg_type = msg.get("type")?.as_str()?;
+
+    match msg_type {
+        "play" => {
+            let session_id = msg.get("session_id")?.as_str()?.to_string();
+            let mut runs = state.runs.lock().unwrap();
+            if let Some(run) = runs.get_mut(&session_id) {
+                run.status = "playing".into();
+            }
+            Some(json!({"type":"play_ack","session_id":session_id}).to_string())
+        }
+        "pause" => {
+            let session_id = msg.get("session_id")?.as_str()?.to_string();
+            let mut runs = state.runs.lock().unwrap();
+            if let Some(run) = runs.get_mut(&session_id) {
+                run.status = "paused".into();
+            }
+            Some(json!({"type":"pause_ack","session_id":session_id}).to_string())
+        }
+        "step" => {
+            let session_id = msg.get("session_id")?.as_str()?.to_string();
+            Some(json!({"type":"step_ack","session_id":session_id}).to_string())
+        }
+        "seek" => {
+            let session_id = msg.get("session_id")?.as_str()?.to_string();
+            let ts = msg.get("ts_utc_ms")?.as_i64()?;
+            let mut runs = state.runs.lock().unwrap();
+            if let Some(run) = runs.get_mut(&session_id) {
+                run.current_bar_idx = 0; // simplified
+            }
+            Some(json!({"type":"seek_ack","session_id":session_id,"ts_utc_ms":ts}).to_string())
+        }
+        "order" => {
+            let session_id = msg.get("session_id")?.as_str()?.to_string();
+            let side = msg.get("side")?.as_str()?;
+            let qty = msg.get("qty")?.as_f64()?;
+            Some(json!({"type":"order_ack","session_id":session_id,"side":side,"qty":qty}).to_string())
+        }
+        _ => None,
     }
 }
 
@@ -129,14 +248,14 @@ fn now_ms() -> u128 {
 #[derive(Clone)]
 pub struct AppState {
     pub sessions: Sessions,
-    pub db_pool: Option<sqlx::Pool<sqlx::Postgres>>,
+    pub runs: Runs,
 }
 
 #[tokio::main]
 async fn main() {
     let sessions: Sessions = Arc::new(Mutex::new(HashMap::new()));
-    let db_pool = init_db().await.ok();
-    let state = AppState { sessions, db_pool };
+    let runs: Runs = Arc::new(Mutex::new(HashMap::new()));
+    let state = AppState { sessions, runs };
 
     let app = Router::new()
         .route("/api/v1/sessions", post(create_session))
@@ -149,21 +268,4 @@ async fn main() {
     let listener = TcpListener::bind("0.0.0.0:3030").await.unwrap();
     println!("bt-server listening on http://0.0.0.0:3030");
     axum::serve(listener, app).await.unwrap();
-}
-
-async fn init_db() -> Result<sqlx::Pool<sqlx::Postgres>, sqlx::Error> {
-    let database_url = std::env::var("DATABASE_URL").unwrap_or_else(|_| "postgres://bt:bt@localhost:5432/backtest".into());
-    let pool = sqlx::PgPool::connect(&database_url).await?;
-    // Migration: sessions table
-    sqlx::query(
-        "CREATE TABLE IF NOT EXISTS sessions (id TEXT PRIMARY KEY, symbol TEXT NOT NULL, start_ts BIGINT NOT NULL, end_ts BIGINT NOT NULL, status TEXT NOT NULL, created_at TIMESTAMPTZ NOT NULL DEFAULT NOW())",
-    )
-    .execute(&pool)
-    .await?;
-    sqlx::query(
-        "CREATE TABLE IF NOT EXISTS runs (id TEXT PRIMARY KEY, session_id TEXT NOT NULL, status TEXT NOT NULL, total_pnl DOUBLE PRECISION NOT NULL DEFAULT 0, created_at TIMESTAMPTZ NOT NULL DEFAULT NOW())",
-    )
-    .execute(&pool)
-    .await?;
-    Ok(pool)
 }

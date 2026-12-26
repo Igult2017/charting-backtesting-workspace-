@@ -6,6 +6,7 @@ members = [
   "crates/bt-engine",
   "crates/bt-analytics",
   "crates/bt-server",
+  "crates/bt-strategy",
 ]
 
 [profile.release]
