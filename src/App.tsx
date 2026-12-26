@@ -16,7 +16,7 @@ const SYMBOLS = [
   { id: 'SPX500', name: 'SPX500', category: 'INDEX', digits: 2, pip: 0.5 },
 ];
 
-const TIMEFRAMES = ['1m', '5m', '15m', '30m', '1H', '4H', '1D', '1W'];
+const TIMEFRAMES = ['1m', '5m', '15m', '30m', '1H', '2H', '3H', '4H', '1D', '1W'];
 
 const CHART_STYLES = ['candles', 'hollow', 'line', 'area'] as const;
 
