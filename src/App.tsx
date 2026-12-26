@@ -1,4 +1,4 @@
-import { useState, useEffect, useRef, useCallback } from 'react';
+import { useState, useEffect, useRef, useCallback, useMemo } from 'react';
 import Chart, { ChartHandle } from './components/Chart';
 import LeftRail from './components/LeftRail';
 import BottomPane from './components/BottomPane';
@@ -14,6 +14,14 @@ const SYMBOLS = [
 ];
 
 const TIMEFRAMES = ['1m', '5m', '15m', '1H', '4H', '1D', '1W'];
+
+const SYMBOL_BASE_PRICES: Record<string, { bid: number; ask: number }> = {
+  EURUSD: { bid: 1.08420, ask: 1.08432 },
+  GBPUSD: { bid: 1.26840, ask: 1.26855 },
+  XAUUSD: { bid: 2642.50, ask: 2642.82 },
+  NAS100: { bid: 21480.25, ask: 21481.75 },
+  BTCUSD: { bid: 96420.00, ask: 96438.00 },
+};
 
 export default function App() {
   const [themeMode, setThemeMode] = useState<'dark' | 'light'>('dark');
@@ -40,9 +48,12 @@ export default function App() {
   }, []);
 
   const symbol = SYMBOLS.find(s => s.id === activeSymbolId) || SYMBOLS[0];
+  const quote = SYMBOL_BASE_PRICES[activeSymbolId] || { bid: 0, ask: 0 };
   const t = themeMode === 'dark'
     ? { bg: '#0b0e14', panel: '#11151f', panelAlt: '#151b28', border: '#1f2633', text: '#e2e8f0', muted: '#78849a', accent: '#2962ff', bull: '#089981', bear: '#f23645' }
     : { bg: '#f8fafc', panel: '#ffffff', panelAlt: '#f1f5f9', border: '#e2e8f0', text: '#0f172a', muted: '#64748b', accent: '#2962ff', bull: '#089981', bear: '#f23645' };
+
+  const bars = useMemo(() => chartRef.current?.getBars() ?? [], [chartRef.current]);
 
   const handleBacktestResult = useCallback((result: BacktestResult) => {
     setBacktestResult(result);
@@ -109,7 +120,7 @@ export default function App() {
               ))}
             </div>
             <div className="flex-1 flex flex-col min-h-0 overflow-hidden">
-              <BacktestPanel symbol={activeSymbolId} bars={[]} pip={symbol.pip} onResult={handleBacktestResult} />
+              <BacktestPanel symbol={activeSymbolId} bars={bars} pip={symbol.pip} bid={quote.bid} ask={quote.ask} onResult={handleBacktestResult} />
             </div>
           </aside>
         )}

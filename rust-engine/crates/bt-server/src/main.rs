@@ -103,6 +103,10 @@ async fn history(
 ) -> Json<Vec<serde_json::Value>> {
     let mut bars: Vec<serde_json::Value> = Vec::new();
     if let Some(sym) = &params.symbol {
+        // Validate symbol to prevent path traversal: only allow alphanumeric + underscore/dot/hyphen
+        if !sym.chars().all(|c| c.is_ascii_alphanumeric() || c == '_' || c == '.' || c == '-') {
+            return Json(vec![]);
+        }
         let path = format!("data/fx/{}", sym);
         if let Ok(mut all) = bt_data::load_partition_tree(&path) {
             if let Some(from) = params.from {

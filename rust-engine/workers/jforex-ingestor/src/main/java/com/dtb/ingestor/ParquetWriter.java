@@ -105,6 +105,6 @@ public class ParquetWriter {
     Instant instant = Instant.ofEpochMilli(b.tsUtcMs);
     String year = DateTimeFormatter.ofPattern("yyyy").withZone(ZoneId.of("UTC")).format(instant);
     String month = DateTimeFormatter.ofPattern("MM").withZone(ZoneId.of("UTC")).format(instant);
-    return "data/" + b.assetClass + "/" + b.symbol + "/" + year + "/" + month;
+    return b.assetClass + "/" + b.symbol + "/" + year + "/" + month;
   }
 }

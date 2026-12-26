@@ -1,9 +1,8 @@
 //! bt-engine: backtest execution engine with strategy integration, multi-symbol,
 //! correct drawdown, and risk-based position sizing.
 
-use bt_core::{Bar, EquityTracker, Fill, Position, Side};
-use bt_data::window;
-use bt_strategy::{Signal, Strategy};
+use bt_core::{Bar, EquityTracker, Position, Side};
+use bt_strategy::Strategy;
 use std::collections::HashMap;
 use rayon::prelude::*;
 
@@ -206,6 +205,12 @@ pub fn run_strategy<S: Strategy>(
     bid: f64,
     ask: f64,
 ) {
+    // Precompute EMAs for the strategy
+    let fast_period = 20;
+    let slow_period = 50;
+    let fast_ema = compute_ema(bars, fast_period);
+    let slow_ema = compute_ema(bars, slow_period);
+
     for i in 0..bars.len() {
         let bar = &bars[i];
         let prev = if i > 0 { Some(&bars[i - 1]) } else { None };
@@ -221,18 +226,25 @@ pub fn run_strategy<S: Strategy>(
             equity: engine.equity(),
             balance: engine.balance(),
             position,
+            fast_ema: fast_ema.get(i).copied().flatten(),
+            slow_ema: slow_ema.get(i).copied().flatten(),
+            fast_ema_prev: if i > 0 { fast_ema.get(i - 1).copied().flatten() } else { None },
+            slow_ema_prev: if i > 0 { slow_ema.get(i - 1).copied().flatten() } else { None },
         };
 
         let signal = strategy.on_bar(&ctx);
         match signal {
             bt_strategy::Signal::Entry { side, lots, stop_loss, take_profit } => {
-                let id = format!("strat_{}_{}", symbol, bar.time_ms);
-                engine.place_market(&id, symbol, side, lots, bid, ask);
-                // Apply SL/TP to the just-opened position
-                if let Some(pos_list) = engine.positions.get_mut(symbol) {
-                    if let Some(last) = pos_list.last_mut() {
-                        last.stop_loss = stop_loss;
-                        last.take_profit = take_profit;
+                // Don't stack positions if one is already open
+                if engine.positions.get(symbol).map_or(true, |v| v.is_empty()) {
+                    let id = format!("strat_{}_{}", symbol, bar.time_ms);
+                    engine.place_market(&id, symbol, side, lots, bid, ask);
+                    // Apply SL/TP to the just-opened position
+                    if let Some(pos_list) = engine.positions.get_mut(symbol) {
+                        if let Some(last) = pos_list.last_mut() {
+                            last.stop_loss = stop_loss;
+                            last.take_profit = take_profit;
+                        }
                     }
                 }
             }
@@ -244,26 +256,39 @@ pub fn run_strategy<S: Strategy>(
     }
 }
 
-/// Batch sweep: run an engine over the same bar history for many parameter sets.
-pub fn sweep<F, S>(
+/// Compute EMA values for a bar series. Returns None for first (period-1) bars.
+fn compute_ema(bars: &[Bar], period: usize) -> Vec<Option<f64>> {
+    let n = bars.len();
+    let mut result: Vec<Option<f64>> = vec![None; n];
+    if n < period || period < 1 {
+        return result;
+    }
+    let k = 2.0 / (period as f64 + 1.0);
+    let mut sum = 0.0;
+    for i in 0..period {
+        sum += bars[i].close;
+    }
+    result[period - 1] = Some(sum / period as f64);
+    for i in period..n {
+        let prev = result[i - 1].unwrap();
+        result[i] = Some(bars[i].close * k + prev * (1.0 - k));
+    }
+    result
+}
+
+/// Batch sweep: run a strategy over the same bar history for many parameter sets.
+pub fn sweep<S: Strategy + Clone>(
     bars: &[Bar],
     symbol: &str,
     bid: f64,
     ask: f64,
     params: Vec<(String, S)>,
-) -> Vec<(String, f64)>
-where
-    F: Fn(&mut Engine, &Bar) + Send + Sync + Copy,
-    S: Strategy + Clone,
-{
+) -> Vec<(String, f64)> {
     params
         .into_par_iter()
         .map(|(tag, strategy)| {
             let mut engine = Engine::new(10000.0);
-            for bar in bars {
-                engine.apply_bar(symbol, bar);
-                // Note: sweep doesn't call strategy.on_bar; use run_strategy for that
-            }
+            run_strategy(&mut engine, symbol, &strategy, bars, bid, ask);
             (tag, engine.equity())
         })
         .collect()

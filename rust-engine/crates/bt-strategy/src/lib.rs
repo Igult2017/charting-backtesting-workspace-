@@ -23,6 +23,14 @@ pub struct BarContext<'a> {
     pub equity: f64,
     pub balance: f64,
     pub position: Option<&'a bt_core::Position>,
+    /// Precomputed fast EMA value at current bar (None if not enough history)
+    pub fast_ema: Option<f64>,
+    /// Precomputed slow EMA value at current bar (None if not enough history)
+    pub slow_ema: Option<f64>,
+    /// Precomputed fast EMA value at previous bar
+    pub fast_ema_prev: Option<f64>,
+    /// Precomputed slow EMA value at previous bar
+    pub slow_ema_prev: Option<f64>,
 }
 
 /// A rule that evaluates to true/false on a bar context.
@@ -61,7 +69,7 @@ pub struct EmaCrossAbove {
     pub slow_curr: f64,
 }
 impl Rule for EmaCrossAbove {
-    fn eval(&self, ctx: &BarContext) -> bool {
+    fn eval(&self, _ctx: &BarContext) -> bool {
         self.fast_prev <= self.slow_prev && self.fast_curr > self.slow_curr
     }
 }
@@ -74,7 +82,7 @@ pub struct EmaCrossBelow {
     pub slow_curr: f64,
 }
 impl Rule for EmaCrossBelow {
-    fn eval(&self, ctx: &BarContext) -> bool {
+    fn eval(&self, _ctx: &BarContext) -> bool {
         self.fast_prev >= self.slow_prev && self.fast_curr < self.slow_curr
     }
 }
@@ -112,16 +120,19 @@ impl EMACrossover {
 
 impl Strategy for EMACrossover {
     fn on_bar(&self, ctx: &BarContext) -> Signal {
-        let Some(prev) = ctx.prev_bar else {
+        // Need real EMA values from context
+        let Some(fast_curr) = ctx.fast_ema else {
             return Signal::None;
         };
-
-        // Compute EMAs from available context (caller passes precomputed values via position metadata)
-        // For simplicity, use close-based cross detection on the bar data.
-        let fast_prev = prev.close; // placeholder - caller should inject real EMA values
-        let fast_curr = ctx.bar.close;
-        let slow_prev = prev.close;
-        let slow_curr = ctx.bar.close;
+        let Some(slow_curr) = ctx.slow_ema else {
+            return Signal::None;
+        };
+        let Some(fast_prev) = ctx.fast_ema_prev else {
+            return Signal::None;
+        };
+        let Some(slow_prev) = ctx.slow_ema_prev else {
+            return Signal::None;
+        };
 
         // If already in a position, look for exit
         if ctx.position.is_some() {
@@ -191,6 +202,10 @@ pub fn evaluate<S: Strategy>(
             equity,
             balance,
             position: position.as_ref(),
+            fast_ema: None,
+            slow_ema: None,
+            fast_ema_prev: None,
+            slow_ema_prev: None,
         };
 
         let signal = strategy.on_bar(&ctx);

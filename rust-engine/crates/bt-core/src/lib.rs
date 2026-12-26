@@ -170,13 +170,6 @@ pub fn check_sl_tp(pos: &Position, bar: &Bar) -> BarOutcome {
                 }
             }
 
-            // Determine wick order: high-first if high is closer to open than low is far
-            let high_touch = |level: f64| bar.high >= level;
-            let low_touch = |level: f64| bar.low <= level;
-
-            let sl_touched = sl.map_or(false, |s| low_touch(s) || high_touch(s));
-            let tp_touched = tp.map_or(false, |t| high_touch(t) || low_touch(t));
-
             // Long: SL hit on low, TP hit on high.
             let sl_on_low = sl.map_or(false, |s| bar.low <= s);
             let tp_on_high = tp.map_or(false, |t| bar.high >= t);

@@ -6,6 +6,8 @@ interface BacktestPanelProps {
   symbol: string;
   bars: { time: number; open: number; high: number; low: number; close: number; volume: number }[];
   pip: number;
+  bid: number;
+  ask: number;
   onResult: (result: BacktestResult) => void;
 }
 
@@ -13,6 +15,8 @@ export default function BacktestPanel({
   symbol,
   bars,
   pip,
+  bid,
+  ask,
   onResult,
 }: BacktestPanelProps) {
   const [params, setParams] = useState<StrategyParams>({
@@ -25,21 +29,34 @@ export default function BacktestPanel({
   });
   const [isRunning, setIsRunning] = useState(false);
   const [result, setResult] = useState<BacktestResult | null>(null);
+  const [error, setError] = useState<string | null>(null);
 
   const runBacktestClicked = () => {
-    const bts = bars.map(b => ({
-      time_ms: b.time,
-      open: b.open,
-      high: b.high,
-      low: b.low,
-      close: b.close,
-      volume: b.volume,
-    }));
+    setError(null);
+    setIsRunning(true);
 
-    const res = runBacktest(bts, symbol, params, 0, 0, 0.0001, 0.0);
-    setResult(res);
-    setIsRunning(false);
-    onResult(res);
+    // Use setTimeout to allow UI to update loading state before blocking calculation
+    setTimeout(() => {
+      try {
+        const bts = bars.map(b => ({
+          time_ms: b.time,
+          open: b.open,
+          high: b.high,
+          low: b.low,
+          close: b.close,
+          volume: b.volume,
+        }));
+
+        const res = runBacktest(bts, symbol, '15m', params, bid, ask, 0.0001, 0.0);
+        setResult(res);
+        setError(null);
+        onResult(res);
+      } catch (err) {
+        setError(err instanceof Error ? err.message : 'Backtest failed');
+      } finally {
+        setIsRunning(false);
+      }
+    }, 0);
   };
 
   return (
@@ -49,6 +66,12 @@ export default function BacktestPanel({
       </div>
 
       <div className="flex-1 overflow-y-auto p-3 space-y-3">
+        {error && (
+          <div className="p-2 text-[10px] text-red-400 bg-red-400/10 border border-red-400/20">
+            {error}
+          </div>
+        )}
+
         <div className="space-y-2">
           <label className="text-[10px] uppercase tracking-wider font-semibold" style={{ color: '#78849a' }}>Strategy</label>
           <select className="w-full px-2 py-1.5 text-xs border outline-none" style={{ backgroundColor: '#0b0e14', borderColor: '#1f2633', color: '#e2e8f0' }}>
@@ -118,6 +141,9 @@ export default function BacktestPanel({
                 <div className="text-[10px]" style={{ color: '#78849a' }}>Expectancy R</div>
                 <div className="font-semibold" style={{ color: '#e2e8f0' }}>{result.expectancyR.toFixed(2)}</div>
               </div>
+            </div>
+            <div className="text-[9px] text-muted-foreground mt-1" style={{ color: '#78849a' }}>
+              {result.metadata.symbol} {result.metadata.timeframe} • {result.metadata.barsCount} bars
             </div>
           </div>
         )}

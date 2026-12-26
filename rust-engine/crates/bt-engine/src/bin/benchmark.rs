@@ -2,7 +2,7 @@
 //! Measures bars/second/core to validate the plan target (>=1,000,000 bars/sec/core).
 
 use bt_engine::{Engine, run_strategy};
-use bt_core::{Bar, Side};
+use bt_core::{Bar};
 use bt_strategy::EMACrossover;
 use std::time::Instant;
 

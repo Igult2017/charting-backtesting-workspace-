@@ -20,11 +20,21 @@ interface ChartProps {
   useWs?: boolean;
 }
 
+interface Candle {
+  time: number;
+  open: number;
+  high: number;
+  low: number;
+  close: number;
+  volume: number;
+}
+
 export interface ChartHandle {
   stepBar: () => void;
   play: (speed?: number) => void;
   pause: () => void;
   seek: (tsUtcMs: number) => void;
+  getBars: () => Candle[];
 }
 
 export default forwardRef<ChartHandle, ChartProps>(function ChartPanel({
@@ -37,18 +47,21 @@ export default forwardRef<ChartHandle, ChartProps>(function ChartPanel({
   const chartRef = useRef<Chart | null>(null);
   const seriesRef = useRef<ReturnType<Chart['addSeries']> | null>(null);
   const wsRef = useRef<WsReplayFeed | null>(null);
+  const barsRef = useRef<Candle[]>([]);
   const [isPlaying, setIsPlaying] = useState(false);
 
   const symbol = findSymbolOrDefault(symbolId);
   const tf = findTimeframeOrDefault(tfId);
 
-  const setData = useCallback((bars: { time: number; open: number; high: number; low: number; close: number; volume: number }[]) => {
+  const setData = useCallback((bars: Candle[]) => {
+    barsRef.current = bars;
     const series = seriesRef.current;
     if (!series) return;
     series.setData(bars.map(b => ({ time: b.time, open: b.open, high: b.high, low: b.low, close: b.close, volume: b.volume })));
   }, []);
 
-  const updateBar = useCallback((bar: { time: number; open: number; high: number; low: number; close: number; volume: number }) => {
+  const updateBar = useCallback((bar: Candle) => {
+    barsRef.current = [...barsRef.current.slice(0, -1), bar];
     const series = seriesRef.current;
     if (!series) return;
     series.update({ time: bar.time, open: bar.open, high: bar.high, low: bar.low, close: bar.close, volume: bar.volume ?? 0 });
@@ -57,7 +70,6 @@ export default forwardRef<ChartHandle, ChartProps>(function ChartPanel({
   const stepBar = useCallback(() => {
     const ws = wsRef.current;
     if (ws) { ws.step('bar'); return; }
-    // Simulated: regenerate forming bar is handled by the feed; just advance viewport not supported here
   }, []);
 
   const play = useCallback((speed = 10) => {
@@ -74,7 +86,9 @@ export default forwardRef<ChartHandle, ChartProps>(function ChartPanel({
     wsRef.current?.seek(tsUtcMs);
   }, []);
 
-  useImperativeHandle(ref, () => ({ stepBar, play, pause, seek }));
+  const getBars = useCallback(() => [...barsRef.current], []);
+
+  useImperativeHandle(ref, () => ({ stepBar, play, pause, seek, getBars }));
 
   useEffect(() => {
     const el = containerRef.current;
@@ -95,9 +109,7 @@ export default forwardRef<ChartHandle, ChartProps>(function ChartPanel({
     seriesRef.current = series;
 
     const candles = generateCandles(symbol, tf, 220);
-    setData(candles.map(c => ({
-      time: c.time, open: c.open, high: c.high, low: c.low, close: c.close, volume: c.volume,
-    })));
+    setData(candles);
 
     if (useWs) {
       const ws = new WsReplayFeed();
@@ -127,15 +139,17 @@ export default forwardRef<ChartHandle, ChartProps>(function ChartPanel({
     };
   }, []);
 
+  // Re-subscribe when symbol/timeframe changes
   useEffect(() => {
     const chart = chartRef.current;
     const series = seriesRef.current;
     if (!chart || !series) return;
     chart.setSeriesType(series, SERIES_TYPE_MAP[chartStyle] as any);
     const candles = generateCandles(symbol, tf, 220);
-    setData(candles.map(c => ({
-      time: c.time, open: c.open, high: c.high, low: c.low, close: c.close, volume: c.volume,
-    })));
+    setData(candles);
+    // Re-subscribe feed
+    feed.setSymbol(symbolId);
+    feed.setTimeframe(tfId);
   }, [symbolId, tfId, chartStyle, setData]);
 
   return (

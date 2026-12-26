@@ -5,7 +5,6 @@ edition = "2021"
 
 [dependencies]
 bt-core = { path = "../bt-core" }
-bt-data = { path = "../bt-data" }
 bt-strategy = { path = "../bt-strategy" }
 rayon = "1"
 

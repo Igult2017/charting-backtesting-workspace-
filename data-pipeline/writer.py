@@ -19,7 +19,7 @@ def partition_path(asset_class: str, symbol: str, ts_utc_ms: int, root: str = ""
     )
 
 
-def write_bars(bars: List[CanonicalBar], root: str = "data") -> List[str]:
+def write_bars(bars: List[CanonicalBar], root: str = "") -> List[str]:
     """Write bars grouped by partition, return list of written file paths."""
     groups: dict[str, List[CanonicalBar]] = {}
     for bar in bars:

@@ -1,0 +1,3 @@
+[submodule "openalgo-charts"]
+	path = openalgo-charts
+	url = https://github.com/marketcalls/openalgo-charts.git
