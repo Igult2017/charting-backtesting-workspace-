@@ -2,7 +2,7 @@ import { useEffect, useRef, useCallback, useState, useImperativeHandle, forwardR
 import { createChart, darkTheme, lightTheme, type Chart } from 'openalgo-charts';
 import { DrawingController } from '../../openalgo-charts/src/draw/controller';
 import 'openalgo-charts/indicators';
-import { generateCandles } from '../data/candles';
+import { generateCandles, generateCandlesFromStart } from '../data/candles';
 import { findSymbolOrDefault } from '../data/symbols';
 import { findTimeframeOrDefault } from '../data/timeframes';
 import { feed } from '../lib/dataFeed';
@@ -31,6 +31,7 @@ export interface ChartProps {
   useWs?: boolean;
   themeMode?: 'dark' | 'light';
   activeIndicators?: string[];
+  startTime?: number; // epoch ms for backtest start
 }
 
 export interface ChartHandle {
@@ -48,11 +49,18 @@ export interface ChartHandle {
   undo: () => void;
   redo: () => void;
   deleteSelected: () => void;
+  // Replay controls
+  startReplay: (startTimeMs: number) => void;
+  stepReplay: () => void;
+  playReplay: (speedMs?: number) => void;
+  pauseReplay: () => void;
+  stopReplay: () => void;
+  getReplayState: () => { currentBarIndex: number; totalBars: number; isReplaying: boolean };
 }
 
 const INDICATOR_LIST = [
   { id: 'ema', label: 'EMA', pane: 'onchart' },
-  { id: 'bollinger', label: 'Bollinger', pane: 'onchart' },
+  { id: 'bollinger', label: 'Bollinger Bands', pane: 'onchart' },
   { id: 'macd', label: 'MACD', pane: 'pane' },
   { id: 'rsi', label: 'RSI', pane: 'pane' },
   { id: 'vwap', label: 'VWAP', pane: 'onchart' },
@@ -68,6 +76,7 @@ export default forwardRef<ChartHandle, ChartProps>(function ChartPanel({
   useWs = false,
   themeMode = 'dark',
   activeIndicators = [],
+  startTime,
 }: ChartProps, ref) {
   const containerRef = useRef<HTMLDivElement>(null);
   const chartRef = useRef<Chart | null>(null);
@@ -77,6 +86,9 @@ export default forwardRef<ChartHandle, ChartProps>(function ChartPanel({
   const barsRef = useRef<Candle[]>([]);
   const indicatorRefs = useRef<Map<string, ReturnType<Chart['addIndicator']>>>(new Map());
   const [isPlaying, setIsPlaying] = useState(false);
+  const [replaying, setReplaying] = useState(false);
+  const [replayTimer, setReplayTimer] = useState<ReturnType<typeof setInterval> | null>(null);
+  const [currentBarIndex, setCurrentBarIndex] = useState(0);
 
   const symbol = findSymbolOrDefault(symbolId);
   const tf = findTimeframeOrDefault(tfId);
@@ -138,11 +150,63 @@ export default forwardRef<ChartHandle, ChartProps>(function ChartPanel({
     if (sel.length) draw.removeMany(sel);
   }, []);
 
+  // Replay controls
+  const startReplay = useCallback((startTimeMs: number) => {
+    const candles = generateCandlesFromStart(symbol, tf, startTimeMs, 220);
+    setData(candles);
+    setCurrentBarIndex(0);
+    setReplaying(false);
+    if (replayTimer) clearInterval(replayTimer);
+    setReplayTimer(null);
+  }, [symbol, tf, setData, replayTimer]);
+
+  const stepReplay = useCallback(() => {
+    const bars = barsRef.current;
+    if (currentBarIndex >= bars.length - 1) return;
+    setCurrentBarIndex(prev => prev + 1);
+  }, [currentBarIndex]);
+
+  const playReplay = useCallback((speedMs = 500) => {
+    setReplaying(true);
+    const timer = setInterval(() => {
+      setCurrentBarIndex(prev => {
+        if (prev >= barsRef.current.length - 1) {
+          clearInterval(timer);
+          setReplaying(false);
+          setReplayTimer(null);
+          return prev;
+        }
+        return prev + 1;
+      });
+    }, speedMs);
+    setReplayTimer(timer);
+  }, []);
+
+  const pauseReplay = useCallback(() => {
+    setReplaying(false);
+    if (replayTimer) clearInterval(replayTimer);
+    setReplayTimer(null);
+  }, [replayTimer]);
+
+  const stopReplay = useCallback(() => {
+    setReplaying(false);
+    setCurrentBarIndex(0);
+    if (replayTimer) clearInterval(replayTimer);
+    setReplayTimer(null);
+  }, [replayTimer]);
+
+  const getReplayState = useCallback(() => ({
+    currentBarIndex,
+    totalBars: barsRef.current.length,
+    isReplaying: replaying,
+  }), [currentBarIndex, replaying]);
+
   useImperativeHandle(ref, () => ({
     stepBar, play, pause, seek, getBars,
     getChart, getDrawingController,
     setActiveTool, activeTool: () => drawRef.current?.activeTool() ?? null,
     toggleEraser, isErasing, undo, redo, deleteSelected,
+    startReplay, stepReplay, playReplay, pauseReplay, stopReplay, getReplayState,
   }));
 
   useEffect(() => {
@@ -175,8 +239,9 @@ export default forwardRef<ChartHandle, ChartProps>(function ChartPanel({
     });
     seriesRef.current = series;
 
-    const candles = generateCandles(symbol, tf, 220);
+    const candles = startTime ? generateCandlesFromStart(symbol, tf, startTime, 220) : generateCandles(symbol, tf, 220);
     setData(candles);
+    setCurrentBarIndex(0);
 
     const draw = new DrawingController(chart, { magnet: true });
     drawRef.current = draw;
@@ -210,6 +275,7 @@ export default forwardRef<ChartHandle, ChartProps>(function ChartPanel({
 
     return () => {
       wsRef.current?.disconnect();
+      if (replayTimer) clearInterval(replayTimer);
       draw.destroy();
       chart.destroy();
       chartRef.current = null;
@@ -224,11 +290,12 @@ export default forwardRef<ChartHandle, ChartProps>(function ChartPanel({
     const series = seriesRef.current;
     if (!chart || !series) return;
     chart.setSeriesType(series, SERIES_TYPE_MAP[chartStyle] as any);
-    const candles = generateCandles(symbol, tf, 220);
+    const candles = startTime ? generateCandlesFromStart(symbol, tf, startTime, 220) : generateCandles(symbol, tf, 220);
     setData(candles);
+    setCurrentBarIndex(0);
     feed.setSymbol(symbolId);
     feed.setTimeframe(tfId);
-  }, [symbolId, tfId, chartStyle, setData]);
+  }, [symbolId, tfId, chartStyle, startTime, setData]);
 
   useEffect(() => {
     const chart = chartRef.current;

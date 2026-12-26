@@ -3,7 +3,7 @@ import Chart, { ChartHandle } from './components/Chart';
 import LeftRail from './components/LeftRail';
 import BottomPane from './components/BottomPane';
 import BacktestPanel from './components/BacktestPanel';
-import { BacktestResult } from './lib/backtest';
+import { BacktestResult, createBacktestEngine } from './lib/backtest';
 
 const SYMBOLS = [
   { id: 'EURUSD', name: 'EUR/USD', category: 'FX', digits: 5, pip: 0.0001 },
@@ -41,9 +41,15 @@ export default function App() {
   const [bottomTab, setBottomTab] = useState<'rsi' | 'positions' | 'history' | 'notes'>('rsi');
   const [activeTool, setActiveTool] = useState<string | null>(null);
   const [magnetMode, setMagnetMode] = useState(false);
-  const [useWs, setUseWs] = useState(false);
   const [backtestResult, setBacktestResult] = useState<BacktestResult | null>(null);
   const [activeIndicators, setActiveIndicators] = useState<string[]>([]);
+
+  // Replay / backtest state
+  const [replayStartTime, setReplayStartTime] = useState<{ year: number; month: number; day: number; hour: number; minute: number } | null>(null);
+  const [isReplaying, setIsReplaying] = useState(false);
+  const [replaySpeed, setReplaySpeed] = useState(500);
+  const engineRef = useRef<ReturnType<typeof createBacktestEngine> | null>(null);
+  const [replayProgress, setReplayProgress] = useState({ current: 0, total: 0 });
 
   const chartRef = useRef<ChartHandle | null>(null);
 
@@ -81,6 +87,112 @@ export default function App() {
     setActiveTfId(id);
   }, []);
 
+  // Build start epoch ms from date picker
+  const startEpochMs = useMemo(() => {
+    if (!replayStartTime) return null;
+    const { year, month, day, hour, minute } = replayStartTime;
+    return Date.UTC(year, month - 1, day, hour, minute, 0, 0);
+  }, [replayStartTime]);
+
+  // Start replay: initialize engine with candles from start time
+  const startReplay = useCallback(() => {
+    if (!startEpochMs || !chartRef.current) return;
+    const bars = chartRef.current.getBars();
+    if (bars.length === 0) return;
+
+    const params = {
+      fastPeriod: 20,
+      slowPeriod: 50,
+      lots: 1.0,
+      stopLossPips: 20,
+      takeProfitPips: 40,
+      pipSize: symbol.pip,
+    };
+
+    const engine = createBacktestEngine(activeSymbolId, activeTfId, params, quote.bid, quote.ask, 0.0001, 0.0);
+    engineRef.current = engine;
+
+    // Process all bars through the engine to get the full result
+    for (const bar of bars) {
+      engine.processBar({
+        time_ms: bar.time,
+        open: bar.open,
+        high: bar.high,
+        low: bar.low,
+        close: bar.close,
+        volume: bar.volume,
+      });
+    }
+    const result = engine.getResult();
+    if (result) setBacktestResult(result);
+
+    // Start replay from bar 0
+    setReplayProgress({ current: 0, total: bars.length });
+    setCurrentReplayBar(0);
+    setIsReplaying(true);
+    chartRef.current?.startReplay(startEpochMs);
+    chartRef.current?.playReplay(replaySpeed);
+  }, [startEpochMs, chartRef.current, activeSymbolId, activeTfId, symbol.pip, quote.bid, quote.ask, replaySpeed]);
+
+  const stopReplay = useCallback(() => {
+    setIsReplaying(false);
+    chartRef.current?.stopReplay();
+    engineRef.current = null;
+    setReplayProgress({ current: 0, total: 0 });
+  }, []);
+
+  const pauseReplay = useCallback(() => {
+    setIsReplaying(false);
+    chartRef.current?.pauseReplay();
+  }, []);
+
+  const stepReplay = useCallback(() => {
+    chartRef.current?.stepReplay();
+    const engine = engineRef.current;
+    if (!engine) return;
+    const state = chartRef.current?.getReplayState();
+    if (!state) return;
+    const idx = state.currentBarIndex;
+    if (idx >= 0 && idx < bars.length) {
+      const tmpEngine = createBacktestEngine(activeSymbolId, activeTfId, {
+        fastPeriod: 20, slowPeriod: 50, lots: 1.0, stopLossPips: 20, takeProfitPips: 40, pipSize: symbol.pip,
+      }, quote.bid, quote.ask, 0.0001, 0.0);
+      for (let i = 0; i <= idx; i++) {
+        tmpEngine.processBar({
+          time_ms: bars[i].time,
+          open: bars[i].open,
+          high: bars[i].high,
+          low: bars[i].low,
+          close: bars[i].close,
+          volume: bars[i].volume,
+        });
+      }
+      const result = tmpEngine.getResult();
+      if (result) setBacktestResult(result);
+    }
+    setReplayProgress({ current: state.currentBarIndex, total: state.totalBars });
+  }, [bars, activeSymbolId, activeTfId, symbol.pip, quote.bid, quote.ask]);
+
+  const setCurrentReplayBar = useCallback((idx: number) => {
+    setReplayProgress({ current: idx, total: bars.length });
+  }, [bars.length]);
+
+  // Year options (last 10 years)
+  const currentYear = new Date().getUTCFullYear();
+  const yearOptions = Array.from({ length: 10 }, (_, i) => currentYear - i);
+
+  // Month options
+  const monthOptions = [1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12];
+
+  // Day options
+  const dayOptions = Array.from({ length: 31 }, (_, i) => i + 1);
+
+  // Hour options
+  const hourOptions = Array.from({ length: 24 }, (_, i) => i);
+
+  // Minute options
+  const minuteOptions = Array.from({ length: 60 }, (_, i) => i);
+
   return (
     <div className="h-screen w-screen overflow-hidden flex flex-col select-none" style={{ fontFamily: "'Jost', sans-serif", fontSize: '13px', backgroundColor: theme.bg, color: theme.text }}>
       <style>{`
@@ -103,8 +215,8 @@ export default function App() {
           <span className="font-bold tracking-wider text-base whitespace-nowrap" style={{ color: theme.text }}>DTB CHART</span>
         </div>
 
-        {/* Center: instrument search + timeframes + chart style */}
-        <div className="flex items-center h-full gap-1 shrink-0 flex-1 justify-center max-w-[700px]">
+        {/* Center: instrument + timeframe + chart style + date picker */}
+        <div className="flex items-center h-full gap-1 shrink-0 flex-1 justify-center max-w-[900px]">
           {/* Instrument search */}
           <div className="flex items-center gap-2 px-2.5 h-[32px] border rounded-none" style={{ borderColor: theme.border, backgroundColor: theme.panelAlt }}>
             <svg className="w-3 h-3" fill="none" stroke="currentColor" viewBox="0 0 24 24" style={{ color: theme.muted }}>
@@ -120,7 +232,7 @@ export default function App() {
           <div className="w-px h-5 bg-[#1f2633] mx-2" />
 
           {/* Timeframes */}
-          <span className="text-[10px] font-semibold tracking-wider uppercase" style={{ color: theme.muted }}>Timeframe</span>
+          <span className="text-[10px] font-semibold tracking-wider uppercase" style={{ color: theme.muted }}>TF</span>
           {TIMEFRAMES.map(tf => (
             <button key={tf} onClick={() => handleTfChange(tf)} className="px-2 h-[28px] text-[11px] font-semibold cursor-pointer" style={{ backgroundColor: tf === activeTfId ? theme.accent : 'transparent', color: tf === activeTfId ? '#ffffff' : theme.muted }}>
               {tf}
@@ -134,10 +246,72 @@ export default function App() {
           {CHART_STYLES.map(style => (
             <button key={style} onClick={() => setChartStyle(style)} className="px-2 h-[28px] text-[11px] font-medium cursor-pointer" style={{ backgroundColor: chartStyle === style ? theme.panelAlt : 'transparent', color: chartStyle === style ? theme.text : theme.muted, border: chartStyle === style ? `1px solid ${theme.border}` : '1px solid transparent' }}>{style.charAt(0).toUpperCase() + style.slice(1)}</button>
           ))}
+
+          <div className="w-px h-5 bg-[#1f2633] mx-2" />
+
+          {/* Date picker */}
+          <span className="text-[10px] font-semibold tracking-wider uppercase" style={{ color: theme.muted }}>Start</span>
+          <select value={replayStartTime?.year ?? currentYear} onChange={e => setReplayStartTime(prev => prev ? { ...prev, year: parseInt(e.target.value) } : { year: parseInt(e.target.value), month: 1, day: 1, hour: 0, minute: 0 })} className="w-[55px] px-1 py-1 text-[10px] border outline-none" style={{ backgroundColor: theme.panelAlt, borderColor: theme.border, color: theme.text }}>
+            {yearOptions.map(y => <option key={y} value={y}>{y}</option>)}
+          </select>
+          <span className="text-[10px]" style={{ color: theme.muted }}>-</span>
+          <select value={replayStartTime?.month ?? 1} onChange={e => setReplayStartTime(prev => prev ? { ...prev, month: parseInt(e.target.value) } : { year: currentYear, month: parseInt(e.target.value), day: 1, hour: 0, minute: 0 })} className="w-[35px] px-1 py-1 text-[10px] border outline-none" style={{ backgroundColor: theme.panelAlt, borderColor: theme.border, color: theme.text }}>
+            {monthOptions.map(m => <option key={m} value={m}>{m}</option>)}
+          </select>
+          <span className="text-[10px]" style={{ color: theme.muted }}>-</span>
+          <select value={replayStartTime?.day ?? 1} onChange={e => setReplayStartTime(prev => prev ? { ...prev, day: parseInt(e.target.value) } : { year: currentYear, month: 1, day: parseInt(e.target.value), hour: 0, minute: 0 })} className="w-[35px] px-1 py-1 text-[10px] border outline-none" style={{ backgroundColor: theme.panelAlt, borderColor: theme.border, color: theme.text }}>
+            {dayOptions.map(d => <option key={d} value={d}>{d}</option>)}
+          </select>
+          <span className="text-[10px]" style={{ color: theme.muted }}>T</span>
+          <select value={replayStartTime?.hour ?? 0} onChange={e => setReplayStartTime(prev => prev ? { ...prev, hour: parseInt(e.target.value) } : { year: currentYear, month: 1, day: 1, hour: parseInt(e.target.value), minute: 0 })} className="w-[35px] px-1 py-1 text-[10px] border outline-none" style={{ backgroundColor: theme.panelAlt, borderColor: theme.border, color: theme.text }}>
+            {hourOptions.map(h => <option key={h} value={h}>{h}</option>)}
+          </select>
+          <span className="text-[10px]" style={{ color: theme.muted }}>:</span>
+          <select value={replayStartTime?.minute ?? 0} onChange={e => setReplayStartTime(prev => prev ? { ...prev, minute: parseInt(e.target.value) } : { year: currentYear, month: 1, day: 1, hour: 0, minute: parseInt(e.target.value) })} className="w-[35px] px-1 py-1 text-[10px] border outline-none" style={{ backgroundColor: theme.panelAlt, borderColor: theme.border, color: theme.text }}>
+            {minuteOptions.map(m => <option key={m} value={m}>{m}</option>)}
+          </select>
         </div>
 
-        {/* Right: theme + sidebar toggle */}
+        {/* Right: replay controls + indicators + theme */}
         <div className="flex items-center h-full gap-1 shrink-0">
+          {/* Replay buttons */}
+          <div className="flex items-center gap-1 px-2 h-[32px] border rounded-none" style={{ borderColor: theme.border, backgroundColor: theme.panelAlt }}>
+            {!isReplaying
+              ? <button onClick={startReplay} className="px-2 h-[28px] text-[11px] font-bold cursor-pointer" style={{ backgroundColor: theme.accent, color: '#fff' }}>
+                  ▶ Play Backtest
+                </button>
+              : <div className="flex items-center gap-1">
+                  <button onClick={pauseReplay} className="px-1.5 h-[28px] text-[11px] font-semibold cursor-pointer" style={{ color: theme.text }}>
+                    ⏸
+                  </button>
+                  <button onClick={stepReplay} className="px-1.5 h-[28px] text-[11px] font-semibold cursor-pointer" style={{ color: theme.text }}>
+                    ▸
+                  </button>
+                  <button onClick={stopReplay} className="px-1.5 h-[28px] text-[11px] font-bold cursor-pointer" style={{ color: theme.bear }}>
+                    ⏹
+                  </button>
+                </div>}
+            {isReplaying && (
+              <span className="text-[10px] font-semibold ml-1" style={{ color: theme.muted }}>
+                {replayProgress.current} / {replayProgress.total}
+              </span>
+            )}
+          </div>
+
+          <div className="w-px h-20 bg-[#1f2633] mx-1" />
+
+          {/* Replay speed */}
+          <span className="text-[10px] font-semibold tracking-wider uppercase" style={{ color: theme.muted }}>Speed</span>
+          <select value={replaySpeed} onChange={e => setReplaySpeed(parseInt(e.target.value))} className="w-[45px] px-1 py-1 text-[10px] border outline-none" style={{ backgroundColor: theme.panelAlt, borderColor: theme.border, color: theme.text }}>
+            <option value={1000}>1s</option>
+            <option value={500}>500ms</option>
+            <option value={250}>250ms</option>
+            <option value={100}>100ms</option>
+          </select>
+
+          <div className="w-px h-20 bg-[#1f2633] mx-1" />
+
+          {/* Indicators */}
           {[
             { id: 'ema', label: 'EMA' },
             { id: 'bollinger', label: 'Bollinger' },
@@ -150,7 +324,6 @@ export default function App() {
           ].map(ind => (
             <button key={ind.id} onClick={() => handleIndicatorToggle(ind.id)} className="px-2 h-[32px] text-xs font-medium cursor-pointer" style={{ backgroundColor: activeIndicators.includes(ind.id) ? theme.accent : 'transparent', color: activeIndicators.includes(ind.id) ? '#ffffff' : theme.muted, border: activeIndicators.includes(ind.id) ? `1px solid ${theme.accent}` : '1px solid transparent' }}>{ind.label}</button>
           ))}
-          <button onClick={() => setUseWs(v => !v)} className="px-2 h-[32px] text-[11px] font-medium cursor-pointer" style={{ backgroundColor: useWs ? theme.accent : 'transparent', color: useWs ? '#ffffff' : theme.muted }} title="WebSocket replay">WS</button>
           <button onClick={() => setThemeMode(m => m === 'dark' ? 'light' : 'dark')} className="p-1.5 cursor-pointer hover:opacity-80" style={{ color: theme.text }} title="Toggle theme">
             {themeMode === 'dark' ? <svg className="w-5 h-5" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path strokeLinecap="round" strokeLinejoin="round" strokeWidth="1.5" d="M12 3v1m0 16v1m9-9h-1M4 12H3m15.364 6.364l-.707-.707M6.343 6.343l-.707-.707m12.728 0l-.707.707M6.343 17.657l-.707.707M16 12a4 4 0 11-8 0 4 4 0 018 0z" /></svg> : <svg className="w-5 h-5" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path strokeLinecap="round" strokeLinejoin="round" strokeWidth="1.5" d="M20.354 15.354A9 9 0 018.646 3.646 9.003 9.003 0 0012 21a9.003 9.003 0 008.354-5.646z" /></svg>}
           </button>
@@ -207,7 +380,7 @@ export default function App() {
 
         <main className="flex-1 flex flex-col min-w-0 min-h-0 overflow-hidden">
           <div className="flex-1 relative min-h-[200px] overflow-hidden cursor-crosshair" style={{ backgroundColor: theme.bg }}>
-            <Chart ref={chartRef} symbolId={activeSymbolId} tfId={activeTfId} chartStyle={chartStyle} useWs={useWs} themeMode={themeMode} activeIndicators={activeIndicators} />
+            <Chart ref={chartRef} symbolId={activeSymbolId} tfId={activeTfId} chartStyle={chartStyle} themeMode={themeMode} activeIndicators={activeIndicators} startTime={startEpochMs ?? undefined} />
           </div>
 
           <BottomPane open={bottomPaneOpen} onToggle={() => setBottomPaneOpen(o => !o)} tab={bottomTab} onTabChange={setBottomTab as any} theme={theme} />

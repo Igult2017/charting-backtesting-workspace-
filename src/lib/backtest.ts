@@ -112,8 +112,7 @@ export function validateParams(p: StrategyParams): string[] {
   return errors;
 }
 
-export function runBacktest(
-  bars: Bar[],
+export function createBacktestEngine(
   symbol: string,
   timeframe: string,
   params: StrategyParams,
@@ -121,27 +120,34 @@ export function runBacktest(
   ask: number,
   slippage: number = 0.0,
   commissionPerLot: number = 0.0,
-): BacktestResult {
+) {
   const errors = validateParams(params);
   if (errors.length > 0) {
     throw new Error(`Invalid parameters: ${errors.join(', ')}`);
   }
 
   const contractSize = CONTRACT_SIZES[symbol] ?? 100000;
-  const closePrices = bars.map(b => b.close);
-  const fastEma = ema(closePrices, params.fastPeriod);
-  const slowEma = ema(closePrices, params.slowPeriod);
 
+  // State
   const positions: Position[] = [];
   const trades: Trade[] = [];
   const equityCurve: EquityPoint[] = [];
   let balance = 10000.0;
   let peak = 10000.0;
   let maxDrawdownPct = 0.0;
+  let barIndex = -1;
 
-  for (let i = 0; i < bars.length; i++) {
-    const bar = bars[i];
-    const prev = i > 0 ? bars[i - 1] : null;
+  // EMA state (incremental)
+  let fastPrev: number | null = null;
+  let slowPrev: number | null = null;
+  let fastK = 2 / (params.fastPeriod + 1);
+  let slowK = 2 / (params.slowPeriod + 1);
+  let fastEma: number | null = null;
+  let slowEma: number | null = null;
+
+  function processBar(bar: Bar): void {
+    barIndex++;
+    const prev = barIndex > 0 ? true : false;
 
     // Check SL/TP on open positions using this bar's high/low
     const remaining: Position[] = [];
@@ -189,18 +195,29 @@ export function runBacktest(
     positions.length = 0;
     positions.push(...remaining);
 
-    // Evaluate strategy (EMA crossover) - signal on bar CLOSE, fill on NEXT bar open (no look-ahead)
-    if (prev && fastEma[i] != null && slowEma[i] != null && fastEma[i - 1] != null && slowEma[i - 1] != null) {
+    // Update EMAs incrementally
+    const close = bar.close;
+    if (fastEma === null) {
+      fastEma = close;
+      slowEma = close;
+    } else {
+      fastEma = close * fastK + fastEma! * (1 - fastK);
+      slowEma = close * slowK + slowEma! * (1 - slowK);
+    }
+    const fEma = fastEma!;
+    const sEma = slowEma!;
+
+    // Evaluate strategy (EMA crossover) - signal on bar close
+    if (prev && fastPrev != null && slowPrev != null && fEma != null && sEma != null) {
       const hasPosition = positions.length > 0;
 
       if (hasPosition) {
         const pos = positions[0];
         const shouldExit =
-          (pos.side === 'BUY' && fastEma[i]! < slowEma[i]!) ||
-          (pos.side === 'SELL' && fastEma[i]! > slowEma[i]!);
+          (pos.side === 'BUY' && fEma < sEma) ||
+          (pos.side === 'SELL' && fEma > sEma);
         if (shouldExit) {
-          // Exit at next bar open (no look-ahead into current bar's close)
-          const exitPrice = bar.close; // We'll refine: this is bar close, entry was previous bar
+          const exitPrice = bar.close;
           const pnl = (exitPrice - pos.entry) * (pos.side === 'BUY' ? 1 : -1) * pos.contractSize * pos.lots;
           const commission = pos.lots * commissionPerLot;
           const netPnl = pnl - commission;
@@ -223,13 +240,10 @@ export function runBacktest(
           positions.length = 0;
         }
       } else {
-        // No position - look for entry on NEXT bar open (no look-ahead)
-        const fastCrossUp = fastEma[i - 1]! <= slowEma[i - 1]! && fastEma[i]! > slowEma[i]!;
-        const fastCrossDown = fastEma[i - 1]! >= slowEma[i - 1]! && fastEma[i]! < slowEma[i]!;
+        const fastCrossUp = fastPrev <= slowPrev && fEma > sEma;
+        const fastCrossDown = fastPrev >= slowPrev && fEma < sEma;
 
         if (fastCrossUp || fastCrossDown) {
-          // Fill on next bar open - but we're at bar i, so use current bar open as the fill price
-          // This simulates: signal at close of bar i-1, fill at open of bar i
           const side: Side = fastCrossUp ? 'BUY' : 'SELL';
           const fillPrice = side === 'BUY' ? ask + slippage : bid - slippage;
           const stopLoss = params.stopLossPips != null
@@ -258,9 +272,12 @@ export function runBacktest(
       }
     }
 
+    fastPrev = fastEma;
+    slowPrev = slowEma;
+
     // Record equity
     const floating = positions.reduce((sum, p) => {
-      const diff = bar.close - p.entry;
+      const diff = close - p.entry;
       return sum + diff * (p.side === 'BUY' ? 1 : -1) * p.contractSize * p.lots;
     }, 0);
     const equity = balance + floating;
@@ -277,38 +294,77 @@ export function runBacktest(
     });
   }
 
-  const winning = trades.filter(t => t.pnl > 0).length;
-  const losing = trades.filter(t => t.pnl < 0).length;
-  const totalPnl = trades.reduce((sum, t) => sum + t.pnl, 0);
-  const grossProfit = trades.filter(t => t.pnl > 0).reduce((sum, t) => sum + t.pnl, 0);
-  const grossLoss = trades.filter(t => t.pnl < 0).reduce((sum, t) => sum + Math.abs(t.pnl), 0);
-  const profitFactor = grossLoss > 0 ? grossProfit / grossLoss : 0;
-  const expectancyR = trades.length > 0
-    ? trades.reduce((sum, t) => sum + t.r_multiple, 0) / trades.length
-    : 0;
+  function getResult(): BacktestResult | null {
+    if (barIndex < 0) return null;
 
-  const startDate = bars.length > 0 ? new Date(bars[0].time_ms).toISOString() : '';
-  const endDate = bars.length > 0 ? new Date(bars[bars.length - 1].time_ms).toISOString() : '';
+    const winning = trades.filter(t => t.pnl > 0).length;
+    const losing = trades.filter(t => t.pnl < 0).length;
+    const totalPnl = trades.reduce((sum, t) => sum + t.pnl, 0);
+    const grossProfit = trades.filter(t => t.pnl > 0).reduce((sum, t) => sum + t.pnl, 0);
+    const grossLoss = trades.filter(t => t.pnl < 0).reduce((sum, t) => sum + Math.abs(t.pnl), 0);
+    const profitFactor = grossLoss > 0 ? grossProfit / grossLoss : 0;
+    const expectancyR = trades.length > 0
+      ? trades.reduce((sum, t) => sum + t.r_multiple, 0) / trades.length
+      : 0;
 
-  return {
-    metadata: {
-      symbol,
-      timeframe,
-      startDate,
-      endDate,
-      barsCount: bars.length,
-      params,
-      generatedAt: new Date().toISOString(),
-    },
-    trades,
-    equityCurve,
-    maxDrawdownPct,
-    totalPnl,
-    winRate: trades.length > 0 ? (winning / trades.length) * 100 : 0,
-    profitFactor,
-    expectancyR,
-    totalTrades: trades.length,
-    winning,
-    losing,
-  };
+    const startDate = equityCurve.length > 0 ? new Date(equityCurve[0].time_ms).toISOString() : '';
+    const endDate = equityCurve.length > 0 ? new Date(equityCurve[equityCurve.length - 1].time_ms).toISOString() : '';
+
+    return {
+      metadata: {
+        symbol,
+        timeframe,
+        startDate,
+        endDate,
+        barsCount: barIndex + 1,
+        params,
+        generatedAt: new Date().toISOString(),
+      },
+      trades: [...trades],
+      equityCurve: [...equityCurve],
+      maxDrawdownPct,
+      totalPnl,
+      winRate: trades.length > 0 ? (winning / trades.length) * 100 : 0,
+      profitFactor,
+      expectancyR,
+      totalTrades: trades.length,
+      winning,
+      losing,
+    };
+  }
+
+  function reset(): void {
+    positions.length = 0;
+    trades.length = 0;
+    equityCurve.length = 0;
+    balance = 10000.0;
+    peak = 10000.0;
+    maxDrawdownPct = 0.0;
+    barIndex = -1;
+    fastPrev = null;
+    slowPrev = null;
+    fastEma = null;
+    slowEma = null;
+  }
+
+  return { processBar, getResult, reset, getBarIndex: () => barIndex };
+}
+
+export function runBacktest(
+  bars: Bar[],
+  symbol: string,
+  timeframe: string,
+  params: StrategyParams,
+  bid: number,
+  ask: number,
+  slippage: number = 0.0,
+  commissionPerLot: number = 0.0,
+): BacktestResult {
+  const engine = createBacktestEngine(symbol, timeframe, params, bid, ask, slippage, commissionPerLot);
+  for (const bar of bars) {
+    engine.processBar(bar);
+  }
+  const result = engine.getResult();
+  if (!result) throw new Error('No bars processed');
+  return result;
 }
