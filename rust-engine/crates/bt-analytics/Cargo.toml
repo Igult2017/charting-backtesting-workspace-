@@ -1,0 +1,7 @@
+[package]
+name = "bt-analytics"
+version = "0.1.0"
+edition = "2021"
+
+[dependencies]
+bt-core = { path = "../bt-core" }

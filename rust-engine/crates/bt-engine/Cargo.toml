@@ -1,0 +1,13 @@
+[package]
+name = "bt-engine"
+version = "0.1.0"
+edition = "2021"
+
+[dependencies]
+bt-core = { path = "../bt-core" }
+bt-data = { path = "../bt-data" }
+rayon = "1"
+
+[[bin]]
+name = "bt-bench"
+path = "src/bin/benchmark.rs"

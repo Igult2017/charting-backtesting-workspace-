@@ -1,0 +1,64 @@
+# Phase 4 - Deployment (plan section 9).
+# Multi-service backtesting platform:
+#   bt-server      Rust Axum HTTP/WebSocket replay API
+#   frontend       React + openalgo-charts terminal (static, Nginx)
+#   postgres       PostgreSQL 16 (sessions, runs, ledgers)
+#   jforex-ingestor Java worker writing CanonicalBar Parquet (placeholder)
+#
+# Volumes: parquet data mounted read-only to bt-server, read-write to ingestor.
+#
+# Run: docker compose up --build
+
+services:
+  postgres:
+    image: postgres:16-alpine
+    environment:
+      POSTGRES_DB: backtest
+      POSTGRES_USER: bt
+      POSTGRES_PASSWORD: bt
+    volumes:
+      - pgdata:/var/lib/postgresql/data
+    ports:
+      - "5432:5432"
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U bt -d backtest"]
+      interval: 10s
+      timeout: 5s
+      retries: 5
+
+  bt-server:
+    build:
+      context: ./rust-engine
+      dockerfile: Dockerfile
+    depends_on:
+      postgres:
+        condition: service_healthy
+    ports:
+      - "3030:3030"
+    volumes:
+      - ./data:/data:ro        # Parquet partitions (read-only)
+    environment:
+      RUST_LOG: info
+    restart: unless-stopped
+
+  frontend:
+    build:
+      context: .
+      dockerfile: frontend.Dockerfile
+    depends_on:
+      bt-server:
+        condition: service_started
+    ports:
+      - "80:80"
+    restart: unless-stopped
+
+  jforex-ingestor:
+    image: eclipse-temurin:17-jre
+    command: ["sh", "-c", "echo JForex ingestor placeholder; sleep infinity"]
+    volumes:
+      - ./data:/data:rw        # Parquet partitions (read-write)
+    restart: unless-stopped
+
+volumes:
+  pgdata:
+  parquet:

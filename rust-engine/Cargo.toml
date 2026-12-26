@@ -1,0 +1,17 @@
+[workspace]
+resolver = "2"
+members = [
+  "crates/bt-core",
+  "crates/bt-data",
+  "crates/bt-engine",
+  "crates/bt-analytics",
+  "crates/bt-server",
+]
+
+[profile.release]
+opt-level = 3
+
+[workspace.package]
+version = "0.1.0"
+edition = "2021"
+rust-version = "1.80"
