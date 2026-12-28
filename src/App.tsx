@@ -8,6 +8,17 @@ import { validateDataset, makeSyntheticBar, CanonicalBar } from './lib/dataQuali
 import { parseTicksCsv, parseTicksJson, syntheticTicks } from './lib/orderflow/ticks';
 import type { OrderFlowTick } from './lib/orderflow/types';
 import { findSymbolOrDefault } from './data/symbols';
+import {
+  importBars,
+  exportBars,
+  importTicks,
+  exportTicks,
+  importResult,
+  exportResult,
+  importWorkspace,
+  exportWorkspace,
+  isIndexedDbAvailable as checkIdbAvailable,
+} from './lib/persistence';
 
 const SYMBOLS = [
   { id: 'EURUSD', name: 'EUR/USD', category: 'FX', digits: 5, pip: 0.0001 },
@@ -63,10 +74,18 @@ export default function App() {
   const [ticks, setTicks] = useState<OrderFlowTick[]>([]);
   const [tickError, setTickError] = useState<string | null>(null);
   const [replayProgress, setReplayProgress] = useState({ current: 0, total: 0 });
+  const [isIdbAvailable, setIsIdbAvailable] = useState<boolean>(false);
 
   const chartRef = useRef<ChartHandle | null>(null);
   const fileInputRef = useRef<HTMLInputElement>(null);
   const tickFileInputRef = useRef<HTMLInputElement>(null);
+
+  // Compute start epoch from date picker
+  const startEpochMs = useMemo(() => {
+    if (!replayStartTime) return null;
+    const { year, month, day, hour, minute } = replayStartTime;
+    return Date.UTC(year, month - 1, day, hour, minute, 0, 0);
+  }, [replayStartTime]);
 
   // Use imported bars when dataSource is 'csv', otherwise chart-generated bars
   const activeBars = useMemo(() => {
@@ -75,8 +94,117 @@ export default function App() {
   }, [chartRef, dataSource, importedBars, activeSymbolId, activeTfId, startEpochMs]); // eslint-disable-line react-hooks/exhaustive-deps
 
   useEffect(() => {
-    return () => {};
+    // Load persisted state on mount
+    async function initPersistence() {
+      const available = checkIdbAvailable();
+      setIsIdbAvailable(available);
+      if (!available) return;
+
+      try {
+        const [savedWs, importedBars, ticks, result] = await Promise.all([
+          importWorkspace(),
+          importBars(),
+          importTicks(),
+          importResult(),
+        ]);
+
+        if (savedWs) {
+          setThemeMode(savedWs.themeMode);
+          setActiveSymbolId(savedWs.activeSymbolId);
+          setActiveTfId(savedWs.activeTfId);
+          setChartStyle(savedWs.chartStyle);
+          setActiveIndicators(savedWs.activeIndicators);
+          setMagnetMode(savedWs.magnetMode);
+          setSlippage(savedWs.slippage);
+          setCommissionPerLot(savedWs.commissionPerLot);
+          setReplayStartTime(savedWs.replayStartTime);
+          setReplaySpeed(savedWs.replaySpeed);
+          setSidebarTab(savedWs.sidebarTab);
+          setRightSidebarOpen(savedWs.rightSidebarOpen);
+          setBottomPaneOpen(savedWs.bottomPaneOpen);
+          setBottomTab(savedWs.bottomTab);
+        }
+        if (importedBars) {
+          setImportedBars(importedBars);
+          setDataSource('csv');
+        }
+        if (ticks) setTicks(ticks);
+        if (result) setBacktestResult(result);
+      } catch (e) {
+        console.warn('Failed to load persisted state:', e);
+      }
+    }
+    initPersistence();
   }, []);
+
+  // Persist state whenever it changes
+
+  // Persist state whenever it changes
+  useEffect(() => {
+    async function persist() {
+      if (!isIdbAvailable) return;
+      try {
+        await exportWorkspace({
+          themeMode,
+          activeSymbolId,
+          activeTfId,
+          chartStyle,
+          activeIndicators,
+          magnetMode,
+          slippage,
+          commissionPerLot,
+          replayStartTime,
+          replaySpeed,
+          sidebarTab,
+          rightSidebarOpen,
+          bottomPaneOpen,
+          bottomTab,
+        });
+      } catch (e) {
+        console.warn('Failed to persist workspace:', e);
+      }
+    }
+    persist();
+  }, [themeMode, activeSymbolId, activeTfId, chartStyle, activeIndicators, magnetMode, slippage, commissionPerLot, replayStartTime, replaySpeed, sidebarTab, rightSidebarOpen, bottomPaneOpen, bottomTab, isIdbAvailable]);
+
+  // Persist imported bars
+  useEffect(() => {
+    async function persist() {
+      if (!isIdbAvailable || !importedBars) return;
+      try {
+        await exportBars(importedBars);
+      } catch (e) {
+        console.warn('Failed to persist bars:', e);
+      }
+    }
+    persist();
+  }, [importedBars, isIdbAvailable]);
+
+  // Persist ticks
+  useEffect(() => {
+    async function persist() {
+      if (!isIdbAvailable || ticks.length === 0) return;
+      try {
+        await exportTicks(ticks);
+      } catch (e) {
+        console.warn('Failed to persist ticks:', e);
+      }
+    }
+    persist();
+  }, [ticks, isIdbAvailable]);
+
+  // Persist backtest result
+  useEffect(() => {
+    async function persist() {
+      if (!isIdbAvailable || !backtestResult) return;
+      try {
+        await exportResult(backtestResult);
+      } catch (e) {
+        console.warn('Failed to persist result:', e);
+      }
+    }
+    persist();
+  }, [backtestResult, isIdbAvailable]);
 
   const symbol = SYMBOLS.find(s => s.id === activeSymbolId) || SYMBOLS[0];
   const quote = SYMBOL_BASE_PRICES[activeSymbolId] || { bid: 0, ask: 0 };
@@ -84,12 +212,6 @@ export default function App() {
   const theme = themeMode === 'dark'
     ? { bg: '#0b0e14', panel: '#11151f', panelAlt: '#151b28', border: '#1f2633', text: '#e2e8f0', muted: '#94a3b8', accent: '#2962ff', bull: '#089981', bear: '#f23645' }
     : { bg: '#ffffff', panel: '#f8fafc', panelAlt: '#f1f5f9', border: '#e2e8f0', text: '#0f172a', muted: '#64748b', accent: '#2962ff', bull: '#089981', bear: '#f23645' };
-
-  const startEpochMs = useMemo(() => {
-    if (!replayStartTime) return null;
-    const { year, month, day, hour, minute } = replayStartTime;
-    return Date.UTC(year, month - 1, day, hour, minute, 0, 0);
-  }, [replayStartTime]);
 
   // Sync bars from chart ref whenever chart, symbol, timeframe, or start time changes
   const handleIndicatorToggle = useCallback((id: string) => {
@@ -217,6 +339,10 @@ export default function App() {
     event.target.value = '';
   }, [handleOrderFlowImport]);
 
+  const setCurrentReplayBar = useCallback((idx: number) => {
+    setReplayProgress({ current: idx, total: activeBars.length });
+  }, [activeBars.length, setReplayProgress]);
+
   const startReplay = useCallback(() => {
     if (!startEpochMs || !chartRef.current) return;
     const currentBars = activeBars;
@@ -271,11 +397,7 @@ export default function App() {
     const state = chartRef.current?.getReplayState();
     if (!state) return;
     setReplayProgress({ current: state.currentBarIndex, total: state.totalBars });
-  }, []);
-
-  const setCurrentReplayBar = useCallback((idx: number) => {
-    setReplayProgress({ current: idx, total: activeBars.length });
-  }, [activeBars.length, setReplayProgress]);
+    }, []);
 
   // Year options (last 10 years)
   const currentYear = new Date().getUTCFullYear();
@@ -610,6 +732,39 @@ export default function App() {
                         </div>
                       );
                     })}
+                  </div>
+                  <div className="pt-2 border-t border-[theme.border]">
+                    <label className="text-[10px] uppercase tracking-wider font-semibold" style={{ color: theme.muted }}>Export</label>
+                    <div className="grid grid-cols-2 gap-1">
+                      <button
+                        onClick={() => exportBars(activeBars)}
+                        className="px-1.5 py-1 text-[10px] border border-[theme.border] rounded-none cursor-pointer hover:opacity-90" style={{ backgroundColor: theme.panelAlt, color: theme.text }}
+                        disabled={!activeBars || activeBars.length === 0}
+                        title="Export bars to IndexedDB"
+                      >
+                        Bars
+                      </button>
+                      <button
+                        onClick={() => {
+                          const trades = backtestResult?.trades || [];
+                          const csv = trades.map(t => `${t.id},${t.symbol},${t.side},${t.entry},${t.exit},${t.pnl},${t.r_multiple},${t.close_time_ms}`).join('\n');
+                          const blob = new Blob([csv], { type: 'text/csv' });
+                          const url = URL.createObjectURL(blob);
+                          const a = document.createElement('a');
+                          a.href = url;
+                          a.download = `trades-${activeSymbolId}-${activeTfId}.csv`;
+                          document.body.appendChild(a);
+                          a.click();
+                          document.body.removeChild(a);
+                          URL.revokeObjectURL(url);
+                        }}
+                        className="px-1.5 py-1 text-[10px] border border-[theme.border] rounded-none cursor-pointer hover:opacity-90" style={{ backgroundColor: theme.panelAlt, color: theme.text }}
+                        disabled={!backtestResult?.trades || backtestResult.trades.length === 0}
+                        title="Export trades to CSV"
+                      >
+                        Trades CSV
+                      </button>
+                    </div>
                   </div>
                 </div>
               )}

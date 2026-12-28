@@ -8,7 +8,7 @@ import { findTimeframeOrDefault } from '../data/timeframes';
 import { feed } from '../lib/dataFeed';
 import { WsReplayFeed } from '../lib/wsFeed';
 import { registerOrderFlowIndicators } from '../lib/orderflow/chartIndicators';
-import { setOrderFlowTicks } from '../lib/orderflow/tickStore';
+import { tickStore } from '../lib/orderflow/tickStore';
 import type { OrderFlowTick } from '../lib/orderflow/types';
 
 registerOrderFlowIndicators();
@@ -304,7 +304,7 @@ export default forwardRef<ChartHandle, ChartProps>(function ChartPanel({
   }, []);
 
   useEffect(() => {
-    setOrderFlowTicks(symbolId, ticks ?? []);
+    tickStore.setTicks(symbolId, ticks ?? []);
   }, [symbolId, ticks]);
 
   useEffect(() => {
