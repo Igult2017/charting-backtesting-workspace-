@@ -75,11 +75,6 @@ export default function App() {
   }, [dataSource, importedBars, chartRef.current]);
 
   useEffect(() => {
-    const link = document.createElement('link');
-    link.id = 'jost-google-font';
-    link.rel = 'stylesheet';
-    link.href = 'https://fonts.googleapis.com/css2?family=Jost:wght@400;500;600;700&display=swap';
-    document.head.appendChild(link);
     return () => {};
   }, []);
 
@@ -299,7 +294,7 @@ export default function App() {
   const minuteOptions = Array.from({ length: 60 }, (_, i) => i);
 
   return (
-    <div className="h-screen w-screen overflow-hidden flex flex-col select-none" style={{ fontFamily: "'Jost', sans-serif", fontSize: '13px', backgroundColor: theme.bg, color: theme.text }}>
+    <div className="h-screen w-screen overflow-hidden flex flex-col select-none" style={{ fontFamily: 'system-ui, sans-serif', fontSize: '13px', backgroundColor: theme.bg, color: theme.text }}>
       <style>{`
         * { box-sizing: border-box; border-radius: 0px !important; box-shadow: none !important; }
         ::-webkit-scrollbar { width: 5px; height: 5px; }
