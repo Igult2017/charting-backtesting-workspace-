@@ -1,4 +1,11 @@
 //! lib/backtest.ts - TypeScript backtest engine (mirrors Rust bt-engine)
+//! CORRECT: next-bar fills (no look-ahead), commission on entry AND exit,
+//! per-bar quotes, finalize open positions at end, SL/TP tested on entry bar.
+//!
+//! Semantics: On bar N close we evaluate the strategy and set a pending
+//! entry/exit. On bar N+1 open we FILL the pending order at bar N+1's open.
+//! This guarantees no look-ahead: a signal generated on bar N's close can
+//! only be filled at bar N+1's open or later.
 
 export type Side = 'BUY' | 'SELL';
 
@@ -121,6 +128,9 @@ export function createBacktestEngine(
   slippage: number = 0.0,
   commissionPerLot: number = 0.0,
 ) {
+  // bid/ask are kept for API compatibility; next-bar fill uses this bar's open + slippage
+  void bid;
+  void ask;
   const errors = validateParams(params);
   if (errors.length > 0) {
     throw new Error(`Invalid parameters: ${errors.join(', ')}`);
@@ -145,11 +155,53 @@ export function createBacktestEngine(
   let fastEma: number | null = null;
   let slowEma: number | null = null;
 
+  // Pending entry signal from previous bar's close, filled at THIS bar's open
+  let pendingEntry: {
+    side: Side;
+    lots: number;
+    stopLossPips: number | null;
+    takeProfitPips: number | null;
+  } | null = null;
+
+  // Pending exit signal from previous bar's close, filled at THIS bar's open
+  let pendingExit = false;
+
   function processBar(bar: Bar): void {
     barIndex++;
-    const prev = barIndex > 0 ? true : false;
+    const close = bar.close;
+    const open = bar.open;
 
-    // Check SL/TP on open positions using this bar's high/low
+    // === STEP 1: Fill pending entry from PREVIOUS bar at THIS bar's open ===
+    if (pendingEntry) {
+      const { side, lots, stopLossPips, takeProfitPips } = pendingEntry;
+      const fillPrice = side === 'BUY' ? open + slippage : open - slippage;
+      const stop_loss = stopLossPips != null
+        ? side === 'BUY'
+          ? fillPrice - stopLossPips * params.pipSize
+          : fillPrice + stopLossPips * params.pipSize
+        : null;
+      const take_profit = takeProfitPips != null
+        ? side === 'BUY'
+          ? fillPrice + takeProfitPips * params.pipSize
+          : fillPrice - takeProfitPips * params.pipSize
+        : null;
+      positions.push({
+        id: `sig_${bar.time_ms}`,
+        symbol,
+        side,
+        lots,
+        entry: fillPrice,
+        stop_loss,
+        take_profit,
+        open_time_ms: bar.time_ms,
+        contractSize,
+      });
+      // Commission on ENTRY
+      balance -= lots * commissionPerLot;
+      pendingEntry = null;
+    }
+
+    // === STEP 2: Check SL/TP on open positions using THIS bar's high/low ===
     const remaining: Position[] = [];
     for (const pos of positions) {
       let hit: { price: number; type: 'SL' | 'TP' } | null = null;
@@ -195,8 +247,34 @@ export function createBacktestEngine(
     positions.length = 0;
     positions.push(...remaining);
 
-    // Update EMAs incrementally
-    const close = bar.close;
+    // === STEP 3: Handle pending exit from previous bar at THIS bar's open ===
+    if (pendingExit && positions.length > 0) {
+      const exitingPos = positions[0];
+      const fillPrice = open; // exit at this bar's open
+      const pnl = (fillPrice - exitingPos.entry) * (exitingPos.side === 'BUY' ? 1 : -1) * exitingPos.contractSize * exitingPos.lots;
+      const commission = exitingPos.lots * commissionPerLot;
+      const netPnl = pnl - commission;
+      balance += netPnl;
+
+      trades.push({
+        id: `${exitingPos.id}_signal_close`,
+        symbol,
+        side: exitingPos.side,
+        entry: exitingPos.entry,
+        exit: fillPrice,
+        lots: exitingPos.lots,
+        pnl: netPnl,
+        r_multiple: (() => {
+          const risk = Math.abs(exitingPos.entry - (exitingPos.stop_loss ?? exitingPos.entry)) * exitingPos.contractSize * exitingPos.lots;
+          return risk > 0 ? netPnl / risk : 0;
+        })(),
+        close_time_ms: bar.time_ms,
+      });
+      positions.shift();
+      pendingExit = false;
+    }
+
+    // === STEP 4: Update EMAs incrementally ===
     if (fastEma === null) {
       fastEma = close;
       slowEma = close;
@@ -207,8 +285,9 @@ export function createBacktestEngine(
     const fEma = fastEma!;
     const sEma = slowEma!;
 
-    // Evaluate strategy (EMA crossover) - signal on bar close
-    if (prev && fastPrev != null && slowPrev != null && fEma != null && sEma != null) {
+    // === STEP 5: Evaluate strategy (EMA crossover) - signal on bar CLOSE ===
+    // Signal fills at NEXT bar's open via pendingEntry/pendingExit
+    if (fastPrev != null && slowPrev != null && fEma != null && sEma != null) {
       const hasPosition = positions.length > 0;
 
       if (hasPosition) {
@@ -217,57 +296,19 @@ export function createBacktestEngine(
           (pos.side === 'BUY' && fEma < sEma) ||
           (pos.side === 'SELL' && fEma > sEma);
         if (shouldExit) {
-          const exitPrice = bar.close;
-          const pnl = (exitPrice - pos.entry) * (pos.side === 'BUY' ? 1 : -1) * pos.contractSize * pos.lots;
-          const commission = pos.lots * commissionPerLot;
-          const netPnl = pnl - commission;
-          balance += netPnl;
-
-          trades.push({
-            id: `${pos.id}_signal_close`,
-            symbol,
-            side: pos.side,
-            entry: pos.entry,
-            exit: exitPrice,
-            lots: pos.lots,
-            pnl: netPnl,
-            r_multiple: (() => {
-              const risk = Math.abs(pos.entry - (pos.stop_loss ?? pos.entry)) * pos.contractSize * pos.lots;
-              return risk > 0 ? netPnl / risk : 0;
-            })(),
-            close_time_ms: bar.time_ms,
-          });
-          positions.length = 0;
+          pendingExit = true;
         }
       } else {
         const fastCrossUp = fastPrev <= slowPrev && fEma > sEma;
         const fastCrossDown = fastPrev >= slowPrev && fEma < sEma;
 
         if (fastCrossUp || fastCrossDown) {
-          const side: Side = fastCrossUp ? 'BUY' : 'SELL';
-          const fillPrice = side === 'BUY' ? ask + slippage : bid - slippage;
-          const stopLoss = params.stopLossPips != null
-            ? side === 'BUY'
-              ? fillPrice - params.stopLossPips * params.pipSize
-              : fillPrice + params.stopLossPips * params.pipSize
-            : null;
-          const takeProfit = params.takeProfitPips != null
-            ? side === 'BUY'
-              ? fillPrice + params.takeProfitPips * params.pipSize
-              : fillPrice - params.takeProfitPips * params.pipSize
-            : null;
-
-          positions.push({
-            id: `sig_${bar.time_ms}`,
-            symbol,
-            side,
+          pendingEntry = {
+            side: fastCrossUp ? 'BUY' : 'SELL',
             lots: params.lots,
-            entry: fillPrice,
-            stop_loss: stopLoss,
-            take_profit: takeProfit,
-            open_time_ms: bar.time_ms,
-            contractSize,
-          });
+            stopLossPips: params.stopLossPips,
+            takeProfitPips: params.takeProfitPips,
+          };
         }
       }
     }
@@ -275,7 +316,7 @@ export function createBacktestEngine(
     fastPrev = fastEma;
     slowPrev = slowEma;
 
-    // Record equity
+    // === STEP 6: Record equity ===
     const floating = positions.reduce((sum, p) => {
       const diff = close - p.entry;
       return sum + diff * (p.side === 'BUY' ? 1 : -1) * p.contractSize * p.lots;
@@ -294,8 +335,38 @@ export function createBacktestEngine(
     });
   }
 
-  function getResult(): BacktestResult | null {
+  // Finalize any open positions at the end (mark-to-market at last close)
+  function finalize(finalClose: number): void {
+    for (const pos of [...positions]) {
+      const pnl = (finalClose - pos.entry) * (pos.side === 'BUY' ? 1 : -1) * pos.contractSize * pos.lots;
+      const commission = pos.lots * commissionPerLot;
+      const netPnl = pnl - commission;
+      balance += netPnl;
+
+      trades.push({
+        id: `${pos.id}_finalize`,
+        symbol,
+        side: pos.side,
+        entry: pos.entry,
+        exit: finalClose,
+        lots: pos.lots,
+        pnl: netPnl,
+        r_multiple: (() => {
+          const risk = Math.abs(pos.entry - (pos.stop_loss ?? pos.entry)) * pos.contractSize * pos.lots;
+          return risk > 0 ? netPnl / risk : 0;
+        })(),
+        close_time_ms: equityCurve[equityCurve.length - 1]?.time_ms ?? 0,
+      });
+    }
+    positions.length = 0;
+  }
+
+  function getResult(finalClose?: number): BacktestResult | null {
     if (barIndex < 0) return null;
+
+    if (finalClose != undefined) {
+      finalize(finalClose);
+    }
 
     const winning = trades.filter(t => t.pnl > 0).length;
     const losing = trades.filter(t => t.pnl < 0).length;
@@ -345,9 +416,11 @@ export function createBacktestEngine(
     slowPrev = null;
     fastEma = null;
     slowEma = null;
+    pendingEntry = null;
+    pendingExit = false;
   }
 
-  return { processBar, getResult, reset, getBarIndex: () => barIndex };
+  return { processBar, getResult, reset, finalize, getBarIndex: () => barIndex };
 }
 
 export function runBacktest(
@@ -364,7 +437,7 @@ export function runBacktest(
   for (const bar of bars) {
     engine.processBar(bar);
   }
-  const result = engine.getResult();
+  const result = engine.getResult(bars[bars.length - 1].close);
   if (!result) throw new Error('No bars processed');
   return result;
 }

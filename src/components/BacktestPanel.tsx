@@ -8,6 +8,11 @@ interface BacktestPanelProps {
   pip: number;
   bid: number;
   ask: number;
+  slippage: number;
+  commissionPerLot: number;
+  setSlippage: (v: number) => void;
+  setCommissionPerLot: (v: number) => void;
+  tf: string;
   onResult: (result: BacktestResult) => void;
   theme: { panel: string; panelAlt: string; border: string; muted: string; text: string; accent: string; bull: string; bear: string };
 }
@@ -18,6 +23,11 @@ export default function BacktestPanel({
   pip,
   bid,
   ask,
+  slippage,
+  commissionPerLot,
+  setSlippage,
+  setCommissionPerLot,
+  tf,
   onResult,
   theme,
 }: BacktestPanelProps) {
@@ -48,7 +58,7 @@ export default function BacktestPanel({
           volume: b.volume,
         }));
 
-        const res = runBacktest(bts, symbol, '15m', params, bid, ask, 0.0001, 0.0);
+        const res = runBacktest(bts, symbol, tf, params, bid, ask, slippage, commissionPerLot);
         setResult(res);
         setError(null);
         onResult(res);
@@ -106,6 +116,20 @@ export default function BacktestPanel({
           </div>
         </div>
 
+        <div className="space-y-2">
+          <label className="text-[11px] uppercase tracking-wider font-semibold" style={{ color: theme.muted }}>Costs</label>
+          <div className="grid grid-cols-2 gap-2">
+            <div className="flex flex-col gap-1">
+              <label className="text-[10px]" style={{ color: theme.muted }}>Slippage</label>
+              <input type="number" step="0.0001" value={slippage} onChange={e => setSlippage(parseFloat(e.target.value))} className="w-full px-1.5 py-1 text-xs border outline-none" style={{ backgroundColor: theme.panelAlt, borderColor: theme.border, color: theme.text }} />
+            </div>
+            <div className="flex flex-col gap-1">
+              <label className="text-[10px]" style={{ color: theme.muted }}>Comm/Lot</label>
+              <input type="number" step="0.1" value={commissionPerLot} onChange={e => setCommissionPerLot(parseFloat(e.target.value))} className="w-full px-1.5 py-1 text-xs border outline-none" style={{ backgroundColor: theme.panelAlt, borderColor: theme.border, color: theme.text }} />
+            </div>
+          </div>
+        </div>
+
         <div className="mt-4">
           <button onClick={runBacktestClicked} disabled={isRunning} className="w-full py-2 text-xs font-bold border cursor-pointer hover:opacity-90 disabled:opacity-50" style={{ backgroundColor: isRunning ? theme.border : theme.accent, color: '#fff', borderColor: theme.border }}>
             {isRunning ? <Square size={14} /> : <Play size={14} />} Run Backtest
@@ -117,29 +141,29 @@ export default function BacktestPanel({
             <label className="text-[11px] uppercase tracking-wider font-semibold" style={{ color: theme.muted }}>Results</label>
             <div className="grid grid-cols-2 gap-1 text-xs">
               <div>
-                <div className="text-[11px]" style={{ color: theme.muted }}>Total P&L</div>
+                <div className="text-[10px]" style={{ color: theme.muted }}>Total P&L</div>
                 <div className="font-semibold" style={{ color: result.totalPnl >= 0 ? theme.bull : theme.bear }}>
                   ${result.totalPnl.toFixed(2)}
                 </div>
               </div>
               <div>
-                <div className="text-[11px]" style={{ color: theme.muted }}>Max DD%</div>
+                <div className="text-[10px]" style={{ color: theme.muted }}>Max DD%</div>
                 <div className="font-semibold" style={{ color: theme.bear }}>{result.maxDrawdownPct.toFixed(2)}%</div>
               </div>
               <div>
-                <div className="text-[11px]" style={{ color: theme.muted }}>Win Rate</div>
+                <div className="text-[10px]" style={{ color: theme.muted }}>Win Rate</div>
                 <div className="font-semibold" style={{ color: theme.text }}>{result.winRate.toFixed(1)}%</div>
               </div>
               <div>
-                <div className="text-[11px]" style={{ color: theme.muted }}>Profit Factor</div>
+                <div className="text-[10px]" style={{ color: theme.muted }}>Profit Factor</div>
                 <div className="font-semibold" style={{ color: theme.text }}>{result.profitFactor.toFixed(2)}</div>
               </div>
               <div>
-                <div className="text-[11px]" style={{ color: theme.muted }}>Trades</div>
+                <div className="text-[10px]" style={{ color: theme.muted }}>Trades</div>
                 <div className="font-semibold" style={{ color: theme.text }}>{result.totalTrades}</div>
               </div>
               <div>
-                <div className="text-[11px]" style={{ color: theme.muted }}>Expectancy R</div>
+                <div className="text-[10px]" style={{ color: theme.muted }}>Expectancy R</div>
                 <div className="font-semibold" style={{ color: theme.text }}>{result.expectancyR.toFixed(2)}</div>
               </div>
             </div>

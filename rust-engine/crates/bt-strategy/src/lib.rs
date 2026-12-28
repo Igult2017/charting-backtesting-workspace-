@@ -41,6 +41,17 @@ pub trait Rule: Send + Sync {
 /// A strategy: produces signals from bar context.
 pub trait Strategy: Send + Sync {
     fn on_bar(&self, ctx: &BarContext) -> Signal;
+
+    /// Fast EMA period (default 20)
+    fn fast_period(&self) -> usize { 20 }
+    /// Slow EMA period (default 50)
+    fn slow_period(&self) -> usize { 50 }
+    /// Pip size for the symbol (default 0.0001)
+    fn pip_size(&self) -> f64 { 0.0001 }
+    /// Stop loss in pips (default None)
+    fn stop_loss_pips(&self) -> Option<f64> { None }
+    /// Take profit in pips (default None)
+    fn take_profit_pips(&self) -> Option<f64> { None }
 }
 
 /// ---------- Built-in rules ----------
@@ -116,6 +127,12 @@ impl EMACrossover {
         self.take_profit_pips = Some(tp_pips);
         self
     }
+
+    pub fn fast_period(&self) -> usize { self.fast_period }
+    pub fn slow_period(&self) -> usize { self.slow_period }
+    pub fn pip_size(&self) -> f64 { self.pip_size }
+    pub fn stop_loss_pips(&self) -> Option<f64> { self.stop_loss_pips }
+    pub fn take_profit_pips(&self) -> Option<f64> { self.take_profit_pips }
 }
 
 impl Strategy for EMACrossover {
@@ -187,6 +204,11 @@ pub fn evaluate<S: Strategy>(
     initial_equity: f64,
     initial_balance: f64,
 ) -> Vec<(i64, Signal)> {
+    let fast_period = strategy.fast_period();
+    let slow_period = strategy.slow_period();
+    let fast_ema = compute_ema(bars, fast_period);
+    let slow_ema = compute_ema(bars, slow_period);
+
     let mut signals = Vec::new();
     let mut equity = initial_equity;
     let mut balance = initial_balance;
@@ -202,10 +224,10 @@ pub fn evaluate<S: Strategy>(
             equity,
             balance,
             position: position.as_ref(),
-            fast_ema: None,
-            slow_ema: None,
-            fast_ema_prev: None,
-            slow_ema_prev: None,
+            fast_ema: fast_ema.get(i).copied().flatten(),
+            slow_ema: slow_ema.get(i).copied().flatten(),
+            fast_ema_prev: if i > 0 { fast_ema.get(i - 1).copied().flatten() } else { None },
+            slow_ema_prev: if i > 0 { slow_ema.get(i - 1).copied().flatten() } else { None },
         };
 
         let signal = strategy.on_bar(&ctx);
@@ -253,6 +275,26 @@ pub fn evaluate<S: Strategy>(
     }
 
     signals
+}
+
+/// Compute EMA values for a bar series. Returns None for first (period-1) bars.
+pub fn compute_ema(bars: &[Bar], period: usize) -> Vec<Option<f64>> {
+    let n = bars.len();
+    let mut result: Vec<Option<f64>> = vec![None; n];
+    if n < period || period < 1 {
+        return result;
+    }
+    let k = 2.0 / (period as f64 + 1.0);
+    let mut sum = 0.0;
+    for i in 0..period {
+        sum += bars[i].close;
+    }
+    result[period - 1] = Some(sum / period as f64);
+    for i in period..n {
+        let prev = result[i - 1].unwrap();
+        result[i] = Some(bars[i].close * k + prev * (1.0 - k));
+    }
+    result
 }
 
 #[cfg(test)]

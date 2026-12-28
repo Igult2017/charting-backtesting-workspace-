@@ -15,7 +15,7 @@ const SERIES_TYPE_MAP: Record<string, string> = {
   area: 'area',
 };
 
-interface Candle {
+export interface Candle {
   time: number;
   open: number;
   high: number;

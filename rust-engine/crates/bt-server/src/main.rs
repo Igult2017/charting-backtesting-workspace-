@@ -4,6 +4,7 @@
 //!   GET    /api/v1/history?symbol=&from=&to=
 //!   GET    /api/v1/runs/{id}
 //!   GET    /api/v1/runs/{id}/export
+//!   GET    /api/v1/health
 //!   WS     /api/v1/replay
 
 use axum::{
@@ -26,7 +27,7 @@ pub struct SessionState {
     pub symbol: String,
     pub start_ts: i64,
     pub end_ts: i64,
-    pub status: String,
+    pub status: String, // created | running | done | error
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
@@ -34,13 +35,17 @@ pub struct RunState {
     pub id: String,
     pub session_id: String,
     pub symbol: String,
-    pub status: String,
+    pub status: String, // created | running | done | error
     pub equity: f64,
     pub balance: f64,
     pub max_dd_pct: f64,
     pub trade_count: usize,
     pub current_bar_idx: usize,
     pub total_bars: usize,
+    pub total_pnl: f64,
+    pub win_rate: f64,
+    pub profit_factor: f64,
+    pub expectancy_r: f64,
 }
 
 #[derive(Deserialize)]
@@ -49,6 +54,13 @@ struct CreateSession {
     start_ts: i64,
     end_ts: i64,
     initial_balance: f64,
+    fast_period: Option<usize>,
+    slow_period: Option<usize>,
+    lots: Option<f64>,
+    stop_loss_pips: Option<f64>,
+    take_profit_pips: Option<f64>,
+    slippage: Option<f64>,
+    commission_per_lot: Option<f64>,
 }
 
 #[derive(Serialize)]
@@ -79,11 +91,10 @@ async fn create_session(
     };
     state.sessions.lock().unwrap().insert(id.clone(), state_);
 
-    // Create a run for this session
     let run = RunState {
         id: id.clone(),
         session_id: id.clone(),
-        symbol: payload.symbol,
+        symbol: payload.symbol.clone(),
         status: "created".into(),
         equity: payload.initial_balance,
         balance: payload.initial_balance,
@@ -91,6 +102,10 @@ async fn create_session(
         trade_count: 0,
         current_bar_idx: 0,
         total_bars: 0,
+        total_pnl: 0.0,
+        win_rate: 0.0,
+        profit_factor: 0.0,
+        expectancy_r: 0.0,
     };
     state.runs.lock().unwrap().insert(id.clone(), run);
 
@@ -103,7 +118,6 @@ async fn history(
 ) -> Json<Vec<serde_json::Value>> {
     let mut bars: Vec<serde_json::Value> = Vec::new();
     if let Some(sym) = &params.symbol {
-        // Validate symbol to prevent path traversal: only allow alphanumeric + underscore/dot/hyphen
         if !sym.chars().all(|c| c.is_ascii_alphanumeric() || c == '_' || c == '.' || c == '-') {
             return Json(vec![]);
         }
@@ -142,6 +156,10 @@ async fn run_report(
             "balance": r.balance,
             "max_dd_pct": r.max_dd_pct,
             "trade_count": r.trade_count,
+            "total_pnl": r.total_pnl,
+            "win_rate": r.win_rate,
+            "profit_factor": r.profit_factor,
+            "expectancy_r": r.expectancy_r,
             "progress": if r.total_bars > 0 { r.current_bar_idx as f64 / r.total_bars as f64 } else { 0.0 },
         })),
         None => Json(json!({"error": "run not found"})),
@@ -159,10 +177,14 @@ async fn run_export(
             "symbol": r.symbol,
             "equity": r.equity,
             "trades": r.trade_count,
-            "note": "CSV export available at /api/v1/runs/{id}/trades.csv",
+            "note": "CSV export available - use frontend export",
         })),
         None => Json(json!({"error": "run not found"})),
     }
+}
+
+async fn health() -> Json<serde_json::Value> {
+    Json(json!({"status": "ok", "service": "bt-server"}))
 }
 
 async fn replay_ws(
@@ -227,7 +249,7 @@ fn handle_ws_message(msg: &serde_json::Value, state: &AppState) -> Option<String
             let ts = msg.get("ts_utc_ms")?.as_i64()?;
             let mut runs = state.runs.lock().unwrap();
             if let Some(run) = runs.get_mut(&session_id) {
-                run.current_bar_idx = 0; // simplified
+                run.current_bar_idx = 0;
             }
             Some(json!({"type":"seek_ack","session_id":session_id,"ts_utc_ms":ts}).to_string())
         }
@@ -266,6 +288,7 @@ async fn main() {
         .route("/api/v1/history", get(history))
         .route("/api/v1/runs/:id", get(run_report))
         .route("/api/v1/runs/:id/export", get(run_export))
+        .route("/api/v1/health", get(health))
         .route("/api/v1/replay", get(replay_ws))
         .with_state(state);
 

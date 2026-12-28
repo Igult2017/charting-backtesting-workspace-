@@ -1,9 +1,9 @@
 import { useState, useEffect, useRef, useCallback, useMemo } from 'react';
-import Chart, { ChartHandle } from './components/Chart';
+import Chart, { ChartHandle, Candle } from './components/Chart';
 import LeftRail from './components/LeftRail';
 import BottomPane from './components/BottomPane';
-import BacktestPanel from './components/BacktestPanel';
-import { BacktestResult, createBacktestEngine } from './lib/backtest';
+import EquityCurve from './components/EquityCurve';
+import { BacktestResult, runBacktest } from './lib/backtest';
 
 const SYMBOLS = [
   { id: 'EURUSD', name: 'EUR/USD', category: 'FX', digits: 5, pip: 0.0001 },
@@ -48,10 +48,13 @@ export default function App() {
   const [replayStartTime, setReplayStartTime] = useState<{ year: number; month: number; day: number; hour: number; minute: number } | null>(null);
   const [isReplaying, setIsReplaying] = useState(false);
   const [replaySpeed, setReplaySpeed] = useState(500);
-  const engineRef = useRef<ReturnType<typeof createBacktestEngine> | null>(null);
   const [replayProgress, setReplayProgress] = useState({ current: 0, total: 0 });
+  const [slippage, setSlippage] = useState(0.0001);
+  const [commissionPerLot, setCommissionPerLot] = useState(0.0);
+  const [sidebarTab, setSidebarTab] = useState<'watchlist' | 'objects' | 'alerts'>('watchlist');
 
   const chartRef = useRef<ChartHandle | null>(null);
+  const [bars, setBars] = useState<Candle[]>([]);
 
   useEffect(() => {
     const link = document.createElement('link');
@@ -69,11 +72,19 @@ export default function App() {
     ? { bg: '#0b0e14', panel: '#11151f', panelAlt: '#151b28', border: '#1f2633', text: '#e2e8f0', muted: '#94a3b8', accent: '#2962ff', bull: '#089981', bear: '#f23645' }
     : { bg: '#ffffff', panel: '#f8fafc', panelAlt: '#f1f5f9', border: '#e2e8f0', text: '#0f172a', muted: '#64748b', accent: '#2962ff', bull: '#089981', bear: '#f23645' };
 
-  const bars = useMemo(() => chartRef.current?.getBars() ?? [], [chartRef.current]);
+  const startEpochMs = useMemo(() => {
+    if (!replayStartTime) return null;
+    const { year, month, day, hour, minute } = replayStartTime;
+    return Date.UTC(year, month - 1, day, hour, minute, 0, 0);
+  }, [replayStartTime]);
 
-  const handleBacktestResult = useCallback((result: BacktestResult) => {
-    setBacktestResult(result);
-  }, []);
+  // Sync bars from chart ref whenever chart, symbol, timeframe, or start time changes
+  useEffect(() => {
+    const chart = chartRef.current;
+    if (!chart) return;
+    const newBars = chart.getBars();
+    setBars(newBars);
+  }, [chartRef.current, activeSymbolId, activeTfId, startEpochMs]);
 
   const handleIndicatorToggle = useCallback((id: string) => {
     setActiveIndicators(prev => prev.includes(id) ? prev.filter(i => i !== id) : [...prev, id]);
@@ -81,24 +92,19 @@ export default function App() {
 
   const handleSymbolChange = useCallback((id: string) => {
     setActiveSymbolId(id);
+    setBacktestResult(null);
   }, []);
 
   const handleTfChange = useCallback((id: string) => {
     setActiveTfId(id);
+    setBacktestResult(null);
   }, []);
-
-  // Build start epoch ms from date picker
-  const startEpochMs = useMemo(() => {
-    if (!replayStartTime) return null;
-    const { year, month, day, hour, minute } = replayStartTime;
-    return Date.UTC(year, month - 1, day, hour, minute, 0, 0);
-  }, [replayStartTime]);
 
   // Start replay: initialize engine with candles from start time
   const startReplay = useCallback(() => {
     if (!startEpochMs || !chartRef.current) return;
-    const bars = chartRef.current.getBars();
-    if (bars.length === 0) return;
+    const currentBars = bars;
+    if (currentBars.length === 0) return;
 
     const params = {
       fastPeriod: 20,
@@ -109,35 +115,33 @@ export default function App() {
       pipSize: symbol.pip,
     };
 
-    const engine = createBacktestEngine(activeSymbolId, activeTfId, params, quote.bid, quote.ask, 0.0001, 0.0);
-    engineRef.current = engine;
+    // Run backtest through the engine
+    const bts = currentBars.map(b => ({
+      time_ms: b.time,
+      open: b.open,
+      high: b.high,
+      low: b.low,
+      close: b.close,
+      volume: b.volume,
+    }));
 
-    // Process all bars through the engine to get the full result
-    for (const bar of bars) {
-      engine.processBar({
-        time_ms: bar.time,
-        open: bar.open,
-        high: bar.high,
-        low: bar.low,
-        close: bar.close,
-        volume: bar.volume,
-      });
+    try {
+      const result = runBacktest(bts, activeSymbolId, activeTfId, params, quote.bid, quote.ask, slippage, commissionPerLot);
+      setBacktestResult(result);
+    } catch (e) {
+      console.error('Backtest error:', e);
     }
-    const result = engine.getResult();
-    if (result) setBacktestResult(result);
 
-    // Start replay from bar 0
-    setReplayProgress({ current: 0, total: bars.length });
+    setReplayProgress({ current: 0, total: currentBars.length });
     setCurrentReplayBar(0);
     setIsReplaying(true);
     chartRef.current?.startReplay(startEpochMs);
     chartRef.current?.playReplay(replaySpeed);
-  }, [startEpochMs, chartRef.current, activeSymbolId, activeTfId, symbol.pip, quote.bid, quote.ask, replaySpeed]);
+  }, [startEpochMs, chartRef.current, activeSymbolId, activeTfId, symbol.pip, quote.bid, quote.ask, replaySpeed, bars, slippage, commissionPerLot]);
 
   const stopReplay = useCallback(() => {
     setIsReplaying(false);
     chartRef.current?.stopReplay();
-    engineRef.current = null;
     setReplayProgress({ current: 0, total: 0 });
   }, []);
 
@@ -148,30 +152,10 @@ export default function App() {
 
   const stepReplay = useCallback(() => {
     chartRef.current?.stepReplay();
-    const engine = engineRef.current;
-    if (!engine) return;
     const state = chartRef.current?.getReplayState();
     if (!state) return;
-    const idx = state.currentBarIndex;
-    if (idx >= 0 && idx < bars.length) {
-      const tmpEngine = createBacktestEngine(activeSymbolId, activeTfId, {
-        fastPeriod: 20, slowPeriod: 50, lots: 1.0, stopLossPips: 20, takeProfitPips: 40, pipSize: symbol.pip,
-      }, quote.bid, quote.ask, 0.0001, 0.0);
-      for (let i = 0; i <= idx; i++) {
-        tmpEngine.processBar({
-          time_ms: bars[i].time,
-          open: bars[i].open,
-          high: bars[i].high,
-          low: bars[i].low,
-          close: bars[i].close,
-          volume: bars[i].volume,
-        });
-      }
-      const result = tmpEngine.getResult();
-      if (result) setBacktestResult(result);
-    }
     setReplayProgress({ current: state.currentBarIndex, total: state.totalBars });
-  }, [bars, activeSymbolId, activeTfId, symbol.pip, quote.bid, quote.ask]);
+  }, []);
 
   const setCurrentReplayBar = useCallback((idx: number) => {
     setReplayProgress({ current: idx, total: bars.length });
@@ -274,7 +258,7 @@ export default function App() {
 
         {/* Right: replay controls + indicators + theme */}
         <div className="flex items-center h-full gap-1 shrink-0">
-          {/* Replay buttons */}
+          {/* Replay controls */}
           <div className="flex items-center gap-1 px-2 h-[32px] border rounded-none" style={{ borderColor: theme.border, backgroundColor: theme.panelAlt }}>
             {!isReplaying
               ? <button onClick={startReplay} className="px-2 h-[28px] text-[11px] font-bold cursor-pointer" style={{ backgroundColor: theme.accent, color: '#fff' }}>
@@ -307,6 +291,24 @@ export default function App() {
             <option value={500}>500ms</option>
             <option value={250}>250ms</option>
             <option value={100}>100ms</option>
+          </select>
+
+          <div className="w-px h-20 bg-[#1f2633] mx-1" />
+
+          {/* Cost controls */}
+          <span className="text-[10px] font-semibold tracking-wider uppercase" style={{ color: theme.muted }}>Slippage</span>
+          <select value={slippage} onChange={e => setSlippage(parseFloat(e.target.value))} className="w-[50px] px-1 py-1 text-[10px] border outline-none" style={{ backgroundColor: theme.panelAlt, borderColor: theme.border, color: theme.text }}>
+            <option value={0}>0</option>
+            <option value={0.0001}>0.1 pip</option>
+            <option value={0.0002}>0.2 pip</option>
+            <option value={0.0005}>0.5 pip</option>
+            <option value={0.001}>1 pip</option>
+          </select>
+          <span className="text-[10px] font-semibold tracking-wider uppercase ml-1" style={{ color: theme.muted }}>Comm</span>
+          <select value={commissionPerLot} onChange={e => setCommissionPerLot(parseFloat(e.target.value))} className="w-[50px] px-1 py-1 text-[10px] border outline-none" style={{ backgroundColor: theme.panelAlt, borderColor: theme.border, color: theme.text }}>
+            <option value={0}>0</option>
+            <option value={3.5}>$3.5/lot</option>
+            <option value={7}>$7/lot</option>
           </select>
 
           <div className="w-px h-20 bg-[#1f2633] mx-1" />
@@ -383,18 +385,81 @@ export default function App() {
             <Chart ref={chartRef} symbolId={activeSymbolId} tfId={activeTfId} chartStyle={chartStyle} themeMode={themeMode} activeIndicators={activeIndicators} startTime={startEpochMs ?? undefined} />
           </div>
 
-          <BottomPane open={bottomPaneOpen} onToggle={() => setBottomPaneOpen(o => !o)} tab={bottomTab} onTabChange={setBottomTab as any} theme={theme} />
+          <BottomPane open={bottomPaneOpen} onToggle={() => setBottomPaneOpen(o => !o)} tab={bottomTab} onTabChange={setBottomTab as any} theme={theme} bars={bars} trades={backtestResult?.trades} onResetView={() => { const c = chartRef.current?.getChart(); if (c) c.applyOptions?.({}) }} />
         </main>
 
         {rightSidebarOpen && (
           <aside className="w-[320px] border-l flex flex-col shrink-0 overflow-hidden" style={{ backgroundColor: theme.panel, borderColor: theme.border }}>
             <div className="h-[36px] grid grid-cols-3 border-b shrink-0" style={{ borderColor: theme.border }}>
-              {['Watchlist', 'Objects', 'Alerts'].map((label, i) => (
-                <button key={label} className="text-xs font-semibold border-b-2 cursor-pointer" style={{ borderColor: i === 0 ? theme.accent : 'transparent', color: i === 0 ? theme.text : theme.muted }}>{label}</button>
-              ))}
+              {['Watchlist', 'Objects', 'Alerts'].map((label, i) => {
+                const tab = i === 0 ? 'watchlist' : i === 1 ? 'objects' : 'alerts';
+                return (
+                  <button
+                    key={label}
+                    onClick={() => setSidebarTab(tab)}
+                    className={`text-xs font-semibold border-b-2 cursor-pointer ${sidebarTab === tab ? `border-${theme.accent === '#2962ff' ? 'blue-500' : 'accent'}` : 'border-transparent'} ${sidebarTab === tab ? 'text-text' : 'text-muted'}`}
+                    style={{ borderColor: sidebarTab === tab ? theme.accent : 'transparent', color: sidebarTab === tab ? theme.text : theme.muted }}
+                  >
+                    {label}
+                  </button>
+                );
+              })}
             </div>
             <div className="flex-1 flex flex-col min-h-0 overflow-hidden">
-              <BacktestPanel symbol={activeSymbolId} bars={bars} pip={symbol.pip} bid={quote.bid} ask={quote.ask} onResult={handleBacktestResult} theme={theme} />
+              {sidebarTab === 'watchlist' && (
+                <div className="p-3 space-y-2">
+                  <label className="text-[10px] uppercase tracking-wider font-semibold" style={{ color: theme.muted }}>Watchlist</label>
+                  <div className="space-y-1">
+                    {SYMBOLS.map(s => {
+                      const q = SYMBOL_BASE_PRICES[s.id];
+                      const chg = ((q.bid - 1.08420) / 1.08420) * 100; // approximate
+                      const active = s.id === activeSymbolId;
+                      return (
+                        <div
+                          key={s.id}
+                          onClick={() => setActiveSymbolId(s.id)}
+                          className="flex items-center justify-between px-2 py-1.5 text-[11px] border rounded-none cursor-pointer transition-colors"
+                          style={{
+                            backgroundColor: active ? theme.panelAlt : 'transparent',
+                            borderColor: active ? theme.accent : 'transparent',
+                            borderLeftWidth: '2px',
+                            borderLeftStyle: 'solid',
+                            borderLeftColor: active ? theme.accent : 'transparent',
+                          }}
+                        >
+                          <div className="font-semibold truncate" style={{ color: theme.text }}>
+                            {s.name}
+                          </div>
+                          <div className="text-right text-[10px]">
+                            <span className="font-medium" style={{ color: theme.text }}>
+                              {q.bid.toFixed(s.digits)}
+                            </span>
+                            <span className="ml-1" style={{ color: chg >= 0 ? theme.bull : theme.bear }}>
+                              {chg >= 0 ? '+' : ''}{chg.toFixed(2)}%
+                            </span>
+                          </div>
+                        </div>
+                      );
+                    })}
+                  </div>
+                </div>
+              )}
+              {sidebarTab === 'objects' && (
+                <div className="p-3">
+                  <label className="text-[10px] uppercase tracking-wider font-semibold" style={{ color: theme.muted }}>Drawing Objects</label>
+                  <div className="text-[11px] text-muted">
+                    No objects drawn yet. Use the drawing toolbar on the left.
+                  </div>
+                </div>
+              )}
+              {sidebarTab === 'alerts' && (
+                <div className="p-3">
+                  <label className="text-[10px] uppercase tracking-wider font-semibold" style={{ color: theme.muted }}>Alerts</label>
+                  <div className="text-[11px] text-muted">
+                    No alerts configured.
+                  </div>
+                </div>
+              )}
             </div>
           </aside>
         )}
@@ -427,7 +492,7 @@ export default function App() {
             </div>
           </div>
           <div className="h-[200px] relative overflow-hidden">
-            <canvas className="w-full h-full block" />
+            <EquityCurve equityCurve={backtestResult.equityCurve} theme={theme} width={340} height={200} />
           </div>
           <div className="text-[9px] mt-1" style={{ color: theme.muted }}>
             Equity curve canvas (render below)

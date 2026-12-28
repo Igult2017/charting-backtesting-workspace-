@@ -11,22 +11,22 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
+        with:
+          submodules: true
       - uses: actions/setup-node@v4
         with:
           node-version: '20'
       - run: npm ci
       - run: npm run typecheck
+      - run: npm run lint
       - run: npm run build
 
   rust:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
-      - uses: actions/setup-node@v4
         with:
-          node-version: '20'
-      - run: npm ci
-        working-directory: .
+          submodules: true
       - name: Install Rust
         uses: dtolnay/rust-toolchain@stable
       - run: cargo test
