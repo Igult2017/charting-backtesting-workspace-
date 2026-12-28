@@ -72,7 +72,7 @@ export default function App() {
   const activeBars = useMemo(() => {
     if (dataSource === 'csv' && importedBars) return importedBars;
     return chartRef.current?.getBars() ?? [];
-  }, [dataSource, importedBars, chartRef.current]);
+  }, [chartRef, dataSource, importedBars, activeSymbolId, activeTfId, startEpochMs]); // eslint-disable-line react-hooks/exhaustive-deps
 
   useEffect(() => {
     return () => {};
@@ -253,7 +253,7 @@ export default function App() {
     setIsReplaying(true);
     chartRef.current?.startReplay(startEpochMs);
     chartRef.current?.playReplay(replaySpeed);
-  }, [startEpochMs, chartRef.current, activeSymbolId, activeTfId, symbol.pip, quote.bid, quote.ask, replaySpeed, activeBars, slippage, commissionPerLot]);
+  }, [startEpochMs, chartRef, activeSymbolId, activeTfId, symbol.pip, quote.bid, quote.ask, replaySpeed, activeBars, slippage, commissionPerLot, setCurrentReplayBar]);
 
   const stopReplay = useCallback(() => {
     setIsReplaying(false);
@@ -275,7 +275,7 @@ export default function App() {
 
   const setCurrentReplayBar = useCallback((idx: number) => {
     setReplayProgress({ current: idx, total: activeBars.length });
-  }, [activeBars.length]);
+  }, [activeBars.length, setReplayProgress]);
 
   // Year options (last 10 years)
   const currentYear = new Date().getUTCFullYear();

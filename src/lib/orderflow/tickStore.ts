@@ -1,20 +1,48 @@
 import type { OrderFlowTick } from './types';
 
-const ticksBySymbol = new Map<string, OrderFlowTick[]>();
-const listeners = new Set<() => void>();
+/**
+ * Instance-scoped tick store. Each chart instance gets its own TickStore
+ * instance so that state is not shared across charts or symbols.
+ */
+export class TickStore {
+  private ticksBySymbol = new Map<string, OrderFlowTick[]>();
+  private listeners = new Set<() => void>();
 
-export function setOrderFlowTicks(symbol: string, ticks: OrderFlowTick[]): void {
-  ticksBySymbol.set(symbol, ticks);
-  for (const listener of listeners) listener();
+  setTicks(symbol: string, ticks: OrderFlowTick[]): void {
+    this.ticksBySymbol.set(symbol, ticks);
+    for (const listener of this.listeners) listener();
+  }
+
+  getTicks(symbol?: string): OrderFlowTick[] {
+    return symbol ? this.ticksBySymbol.get(symbol) ?? [] : [];
+  }
+
+  subscribe(listener: () => void): () => void {
+    this.listeners.add(listener);
+    return () => {
+      this.listeners.delete(listener);
+    };
+  }
+
+  clear(symbol?: string): void {
+    if (symbol) {
+      this.ticksBySymbol.delete(symbol);
+    } else {
+      this.ticksBySymbol.clear();
+    }
+  }
+
+  size(): number {
+    let count = 0;
+    for (const ticks of this.ticksBySymbol.values()) count += ticks.length;
+    return count;
+  }
+
+  symbolCount(): number {
+    return this.ticksBySymbol.size;
+  }
 }
 
-export function getOrderFlowTicks(symbol?: string): OrderFlowTick[] {
-  return symbol ? ticksBySymbol.get(symbol) ?? [] : [];
-}
-
-export function subscribeOrderFlowTicks(listener: () => void): () => void {
-  listeners.add(listener);
-  return () => {
-    listeners.delete(listener);
-  };
-}
+// Default shared instance for cross-component communication.
+// Each chart can create its own TickStore instance for isolation.
+export const tickStore = new TickStore();

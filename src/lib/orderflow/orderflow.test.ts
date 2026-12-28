@@ -5,6 +5,8 @@ import { parseTicksCsv, parseTicksJson, syntheticTicks, ticksToBars } from './ti
 import type { OrderFlowTick } from './types';
 import type { Bar } from 'openalgo-charts';
 import { findSymbolOrDefault } from '../../data/symbols';
+import { TickStore, tickStore } from './tickStore';
+import { attachOrderFlowTicks as attachOrderFlowTicksFromChart } from './chartIndicators';
 
 describe('tick parsing', () => {
   it('parses quote CSV rows and sorts by time', () => {
@@ -147,6 +149,75 @@ describe('order-flow calculations', () => {
     expect(result.candles[0].sellVolume).toBe(20);
     expect(result.candles[0].delta).toBe(-10);
     expect(result.cvd[0].cvd).toBe(-10);
-    expect(result.warnings.join(' ')).toMatch(/trade ticks/i);
+  expect(result.warnings.join(' ')).toMatch(/trade ticks/i);
+});
+
+describe('tick store', () => {
+  it('stores and retrieves ticks per symbol', () => {
+    const store = new TickStore();
+    const ticks: OrderFlowTick[] = [
+      { timeMs: 1000, bid: 1.0, ask: 1.1, bidVolume: 10, askVolume: 20, kind: 'quote', source: 'test' },
+      { timeMs: 2000, bid: 1.1, ask: 1.2, bidVolume: 30, askVolume: 40, kind: 'trade', side: 'BUY', source: 'test' },
+    ];
+
+    store.setTicks('EURUSD', ticks);
+    const retrieved = store.getTicks('EURUSD');
+    expect(retrieved).toHaveLength(2);
+    expect(retrieved[0].timeMs).toBe(1000);
+    expect(retrieved[1].timeMs).toBe(2000);
   });
+
+  it('returns empty array for unknown symbol', () => {
+    const store = new TickStore();
+    const ticks = store.getTicks('UNKNOWN');
+    expect(ticks).toEqual([]);
+  });
+
+  it('notifies listeners on tick update', () => {
+    const store = new TickStore();
+    let callCount = 0;
+    const unsub = store.subscribe(() => callCount++);
+
+    store.setTicks('EURUSD', [{ timeMs: 1, bid: 1, ask: 1.1, bidVolume: 1, askVolume: 1, kind: 'quote', source: 'test' }]);
+    expect(callCount).toBe(1);
+
+    unsub();
+    store.setTicks('EURUSD', [{ timeMs: 2, bid: 1, ask: 1.1, bidVolume: 1, askVolume: 1, kind: 'quote', source: 'test' }]);
+    expect(callCount).toBe(1);
+  });
+
+  it('clears ticks for specific symbol', () => {
+    const store = new TickStore();
+    store.setTicks('EURUSD', [{ timeMs: 1, bid: 1, ask: 1.1, bidVolume: 1, askVolume: 1, kind: 'quote', source: 'test' }]);
+    store.setTicks('GBPUSD', [{ timeMs: 1, bid: 1.5, ask: 1.6, bidVolume: 2, askVolume: 2, kind: 'quote', source: 'test' }]);
+
+    store.clear('EURUSD');
+    expect(store.getTicks('EURUSD')).toHaveLength(0);
+    expect(store.getTicks('GBPUSD')).toHaveLength(1);
+  });
+});
+
+describe('chart indicator attachment', () => {
+  it('attachOrderFlowTicks subscribes and triggers recalculation', () => {
+    const store: Record<string, unknown> = {};
+    // Set ticks on the default tickStore instance (same one used by attachOrderFlowTicks)
+    tickStore.setTicks('EURUSD', [
+      { timeMs: 1, bid: 1.0, ask: 1.1, bidVolume: 10, askVolume: 20, kind: 'quote', source: 'test' },
+    ]);
+
+    let callCount = 0;
+    const unsub = attachOrderFlowTicksFromChart(store, () => 'EURUSD', () => {
+      callCount++;
+    });
+
+    expect(callCount).toBe(1); // initial sync call
+    unsub();
+
+    // Subsequent changes should not trigger
+    tickStore.setTicks('EURUSD', [
+      { timeMs: 2, bid: 1.0, ask: 1.1, bidVolume: 10, askVolume: 20, kind: 'quote', source: 'test' },
+    ]);
+    expect(callCount).toBe(1);
+  });
+});
 });
