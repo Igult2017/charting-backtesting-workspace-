@@ -4,6 +4,7 @@ import LeftRail from './components/LeftRail';
 import BottomPane from './components/BottomPane';
 import EquityCurve from './components/EquityCurve';
 import { BacktestResult, runBacktest } from './lib/backtest';
+import { validateDataset, makeSyntheticBar, CanonicalBar } from './lib/dataQuality';
 
 const SYMBOLS = [
   { id: 'EURUSD', name: 'EUR/USD', category: 'FX', digits: 5, pip: 0.0001 },
@@ -48,13 +49,24 @@ export default function App() {
   const [replayStartTime, setReplayStartTime] = useState<{ year: number; month: number; day: number; hour: number; minute: number } | null>(null);
   const [isReplaying, setIsReplaying] = useState(false);
   const [replaySpeed, setReplaySpeed] = useState(500);
-  const [replayProgress, setReplayProgress] = useState({ current: 0, total: 0 });
   const [slippage, setSlippage] = useState(0.0001);
   const [commissionPerLot, setCommissionPerLot] = useState(0.0);
   const [sidebarTab, setSidebarTab] = useState<'watchlist' | 'objects' | 'alerts'>('watchlist');
 
+  // Data source state
+  const [importedBars, setImportedBars] = useState<Candle[] | null>(null);
+  const [dataSource, setDataSource] = useState<'synthetic' | 'csv'>('synthetic');
+  const [csvError, setCsvError] = useState<string | null>(null);
+  const [replayProgress, setReplayProgress] = useState({ current: 0, total: 0 });
+
   const chartRef = useRef<ChartHandle | null>(null);
-  const [bars, setBars] = useState<Candle[]>([]);
+  const fileInputRef = useRef<HTMLInputElement>(null);
+
+  // Use imported bars when dataSource is 'csv', otherwise chart-generated bars
+  const activeBars = useMemo(() => {
+    if (dataSource === 'csv' && importedBars) return importedBars;
+    return chartRef.current?.getBars() ?? [];
+  }, [dataSource, importedBars, chartRef.current]);
 
   useEffect(() => {
     const link = document.createElement('link');
@@ -79,13 +91,6 @@ export default function App() {
   }, [replayStartTime]);
 
   // Sync bars from chart ref whenever chart, symbol, timeframe, or start time changes
-  useEffect(() => {
-    const chart = chartRef.current;
-    if (!chart) return;
-    const newBars = chart.getBars();
-    setBars(newBars);
-  }, [chartRef.current, activeSymbolId, activeTfId, startEpochMs]);
-
   const handleIndicatorToggle = useCallback((id: string) => {
     setActiveIndicators(prev => prev.includes(id) ? prev.filter(i => i !== id) : [...prev, id]);
   }, []);
@@ -100,10 +105,84 @@ export default function App() {
     setBacktestResult(null);
   }, []);
 
-  // Start replay: initialize engine with candles from start time
+  const handleCsvImport = useCallback((event: React.ChangeEvent<HTMLInputElement>) => {
+    const file = event.target.files?.[0];
+    if (!file) return;
+
+    const reader = new FileReader();
+    reader.onload = (e) => {
+      const text = e.target?.result;
+      if (typeof text !== 'string') return;
+
+      const lines = text.split('\n');
+      if (lines.length < 2) {
+        setCsvError('CSV file is empty or missing header');
+        return;
+      }
+
+      // Parse header
+      const header = lines[0].split(',').map(h => h.trim().toLowerCase());
+      const timeIdx = header.indexOf('time_ms');
+      const openIdx = header.indexOf('open');
+      const highIdx = header.indexOf('high');
+      const lowIdx = header.indexOf('low');
+      const closeIdx = header.indexOf('close');
+      const volIdx = header.indexOf('volume');
+
+      if (timeIdx < 0 || openIdx < 0 || highIdx < 0 || lowIdx < 0 || closeIdx < 0 || volIdx < 0) {
+        setCsvError('CSV must have columns: time_ms,open,high,low,close,volume');
+        return;
+      }
+
+      const parsedBars: Candle[] = [];
+      for (let i = 1; i < lines.length; i++) {
+        const line = lines[i].trim();
+        if (!line) continue;
+        const parts = line.split(',');
+        if (parts.length < 6) continue;
+        try {
+          parsedBars.push({
+            time: parseInt(parts[timeIdx]),
+            open: parseFloat(parts[openIdx]),
+            high: parseFloat(parts[highIdx]),
+            low: parseFloat(parts[lowIdx]),
+            close: parseFloat(parts[closeIdx]),
+            volume: parseFloat(parts[volIdx]),
+          });
+        } catch {
+          // Skip malformed lines
+        }
+      }
+
+      if (parsedBars.length === 0) {
+        setCsvError('No valid bars found in CSV');
+        return;
+      }
+
+      // Sort by time
+      parsedBars.sort((a, b) => a.time - b.time);
+
+      // Validate with data quality module
+      const canonicalBars: CanonicalBar[] = parsedBars.map(b => makeSyntheticBar({
+        time_ms: b.time,
+        open: b.open,
+        high: b.high,
+        low: b.low,
+        close: b.close,
+        volume: b.volume,
+      }, activeSymbolId, 'fx', 'FX', b.time));
+      validateDataset(canonicalBars, 'fx', activeTfId);
+
+      setImportedBars(parsedBars);
+      setDataSource('csv');
+      setBacktestResult(null);
+    };
+    reader.readAsText(file);
+  }, [activeSymbolId, activeTfId, setBacktestResult]);
+
   const startReplay = useCallback(() => {
     if (!startEpochMs || !chartRef.current) return;
-    const currentBars = bars;
+    const currentBars = activeBars;
     if (currentBars.length === 0) return;
 
     const params = {
@@ -137,7 +216,7 @@ export default function App() {
     setIsReplaying(true);
     chartRef.current?.startReplay(startEpochMs);
     chartRef.current?.playReplay(replaySpeed);
-  }, [startEpochMs, chartRef.current, activeSymbolId, activeTfId, symbol.pip, quote.bid, quote.ask, replaySpeed, bars, slippage, commissionPerLot]);
+  }, [startEpochMs, chartRef.current, activeSymbolId, activeTfId, symbol.pip, quote.bid, quote.ask, replaySpeed, activeBars, slippage, commissionPerLot]);
 
   const stopReplay = useCallback(() => {
     setIsReplaying(false);
@@ -158,8 +237,8 @@ export default function App() {
   }, []);
 
   const setCurrentReplayBar = useCallback((idx: number) => {
-    setReplayProgress({ current: idx, total: bars.length });
-  }, [bars.length]);
+    setReplayProgress({ current: idx, total: activeBars.length });
+  }, [activeBars.length]);
 
   // Year options (last 10 years)
   const currentYear = new Date().getUTCFullYear();
@@ -313,6 +392,33 @@ export default function App() {
 
           <div className="w-px h-20 bg-[#1f2633] mx-1" />
 
+          {/* Data source */}
+          <span className="text-[10px] font-semibold tracking-wider uppercase" style={{ color: theme.muted }}>Data</span>
+          <button
+            onClick={() => fileInputRef.current?.click()}
+            className="px-2 h-[28px] text-[11px] font-medium cursor-pointer border" style={{ borderColor: theme.border, color: theme.text, backgroundColor: theme.panelAlt }}
+            title="Import CSV"
+          >
+            Import CSV
+          </button>
+          <input
+            ref={fileInputRef}
+            type="file"
+            accept=".csv"
+            onChange={handleCsvImport}
+            className="hidden"
+          />
+          <span className="text-[10px]" style={{ color: dataSource === 'csv' ? theme.bull : theme.muted }}>
+            {dataSource === 'csv' ? 'CSV' : 'SYNTH'}
+          </span>
+          {csvError && (
+            <span className="text-[10px] text-red-400 ml-1" title={csvError}>
+              ⚠
+            </span>
+          )}
+
+          <div className="w-px h-20 bg-[#1f2633] mx-1" />
+
           {/* Indicators */}
           {[
             { id: 'ema', label: 'EMA' },
@@ -382,10 +488,10 @@ export default function App() {
 
         <main className="flex-1 flex flex-col min-w-0 min-h-0 overflow-hidden">
           <div className="flex-1 relative min-h-[200px] overflow-hidden cursor-crosshair" style={{ backgroundColor: theme.bg }}>
-            <Chart ref={chartRef} symbolId={activeSymbolId} tfId={activeTfId} chartStyle={chartStyle} themeMode={themeMode} activeIndicators={activeIndicators} startTime={startEpochMs ?? undefined} />
+            <Chart ref={chartRef} symbolId={activeSymbolId} tfId={activeTfId} chartStyle={chartStyle} themeMode={themeMode} activeIndicators={activeIndicators} startTime={startEpochMs ?? undefined} importedBars={dataSource === 'csv' ? importedBars ?? undefined : undefined} dataSource={dataSource} />
           </div>
 
-          <BottomPane open={bottomPaneOpen} onToggle={() => setBottomPaneOpen(o => !o)} tab={bottomTab} onTabChange={setBottomTab as any} theme={theme} bars={bars} trades={backtestResult?.trades} onResetView={() => { const c = chartRef.current?.getChart(); if (c) c.applyOptions?.({}) }} />
+          <BottomPane open={bottomPaneOpen} onToggle={() => setBottomPaneOpen(o => !o)} tab={bottomTab} onTabChange={setBottomTab as any} theme={theme} bars={activeBars} trades={backtestResult?.trades} onResetView={() => { const c = chartRef.current?.getChart(); if (c) c.applyOptions?.({}) }} />
         </main>
 
         {rightSidebarOpen && (

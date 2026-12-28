@@ -32,7 +32,7 @@ export class BacktestDataFeed implements DataFeed {
   private history(key: string): Candle[] {
     let cached = this.cache.get(key);
     if (!cached) {
-      cached = generateCandles(this.symbolObj(), this.tfObj(), 220);
+      cached = generateCandles(this.symbolObj().id, this.tfObj().seconds, 220);
       this.cache.set(key, cached);
     }
     return cached;
@@ -53,7 +53,7 @@ export class BacktestDataFeed implements DataFeed {
     const interval = setInterval(() => {
       const key = `${symbol.id}|${this.tfObj().id}`;
       const candles = this.history(key);
-      const updated = updateFormingCandle(candles, symbol);
+      const updated = updateFormingCandle(candles, symbol.id);
       this.cache.set(key, updated);
       const last = updated[updated.length - 1];
       onBar(candleToBar(last));

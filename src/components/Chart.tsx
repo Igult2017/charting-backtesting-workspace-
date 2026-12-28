@@ -32,6 +32,8 @@ export interface ChartProps {
   themeMode?: 'dark' | 'light';
   activeIndicators?: string[];
   startTime?: number; // epoch ms for backtest start
+  importedBars?: Candle[]; // imported CSV bars
+  dataSource?: 'synthetic' | 'csv'; // data source
 }
 
 export interface ChartHandle {
@@ -77,6 +79,8 @@ export default forwardRef<ChartHandle, ChartProps>(function ChartPanel({
   themeMode = 'dark',
   activeIndicators = [],
   startTime,
+  importedBars,
+  dataSource = 'synthetic',
 }: ChartProps, ref) {
   const containerRef = useRef<HTMLDivElement>(null);
   const chartRef = useRef<Chart | null>(null);
@@ -152,13 +156,13 @@ export default forwardRef<ChartHandle, ChartProps>(function ChartPanel({
 
   // Replay controls
   const startReplay = useCallback((startTimeMs: number) => {
-    const candles = generateCandlesFromStart(symbol, tf, startTimeMs, 220);
+    const candles = dataSource === 'csv' && importedBars ? importedBars : generateCandlesFromStart(symbolId, tf.seconds, startTimeMs, 220);
     setData(candles);
     setCurrentBarIndex(0);
     setReplaying(false);
     if (replayTimer) clearInterval(replayTimer);
     setReplayTimer(null);
-  }, [symbol, tf, setData, replayTimer]);
+  }, [symbol.id, tf.seconds, setData, replayTimer]);
 
   const stepReplay = useCallback(() => {
     const bars = barsRef.current;
@@ -239,7 +243,9 @@ export default forwardRef<ChartHandle, ChartProps>(function ChartPanel({
     });
     seriesRef.current = series;
 
-    const candles = startTime ? generateCandlesFromStart(symbol, tf, startTime, 220) : generateCandles(symbol, tf, 220);
+    const candles = dataSource === 'csv' && importedBars
+      ? importedBars
+      : startTime ? generateCandlesFromStart(symbol.id, tf.seconds, startTime, 220) : generateCandles(symbol.id, tf.seconds, 220);
     setData(candles);
     setCurrentBarIndex(0);
 
@@ -290,7 +296,9 @@ export default forwardRef<ChartHandle, ChartProps>(function ChartPanel({
     const series = seriesRef.current;
     if (!chart || !series) return;
     chart.setSeriesType(series, SERIES_TYPE_MAP[chartStyle] as any);
-    const candles = startTime ? generateCandlesFromStart(symbol, tf, startTime, 220) : generateCandles(symbol, tf, 220);
+    const candles = dataSource === 'csv' && importedBars
+      ? importedBars
+      : startTime ? generateCandlesFromStart(symbol.id, tf.seconds, startTime, 220) : generateCandles(symbol.id, tf.seconds, 220);
     setData(candles);
     setCurrentBarIndex(0);
     feed.setSymbol(symbolId);
