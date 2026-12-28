@@ -5,6 +5,9 @@ import BottomPane from './components/BottomPane';
 import EquityCurve from './components/EquityCurve';
 import { BacktestResult, runBacktest } from './lib/backtest';
 import { validateDataset, makeSyntheticBar, CanonicalBar } from './lib/dataQuality';
+import { parseTicksCsv, parseTicksJson, syntheticTicks } from './lib/orderflow/ticks';
+import type { OrderFlowTick } from './lib/orderflow/types';
+import { findSymbolOrDefault } from './data/symbols';
 
 const SYMBOLS = [
   { id: 'EURUSD', name: 'EUR/USD', category: 'FX', digits: 5, pip: 0.0001 },
@@ -57,10 +60,13 @@ export default function App() {
   const [importedBars, setImportedBars] = useState<Candle[] | null>(null);
   const [dataSource, setDataSource] = useState<'synthetic' | 'csv'>('synthetic');
   const [csvError, setCsvError] = useState<string | null>(null);
+  const [ticks, setTicks] = useState<OrderFlowTick[]>([]);
+  const [tickError, setTickError] = useState<string | null>(null);
   const [replayProgress, setReplayProgress] = useState({ current: 0, total: 0 });
 
   const chartRef = useRef<ChartHandle | null>(null);
   const fileInputRef = useRef<HTMLInputElement>(null);
+  const tickFileInputRef = useRef<HTMLInputElement>(null);
 
   // Use imported bars when dataSource is 'csv', otherwise chart-generated bars
   const activeBars = useMemo(() => {
@@ -98,6 +104,8 @@ export default function App() {
   const handleSymbolChange = useCallback((id: string) => {
     setActiveSymbolId(id);
     setBacktestResult(null);
+    setTicks([]);
+    setTickError(null);
   }, []);
 
   const handleTfChange = useCallback((id: string) => {
@@ -179,6 +187,40 @@ export default function App() {
     };
     reader.readAsText(file);
   }, [activeSymbolId, activeTfId, setBacktestResult]);
+
+  const loadDemoTicks = useCallback(() => {
+    const demoSymbol = findSymbolOrDefault(activeSymbolId);
+    setTicks(syntheticTicks(demoSymbol, { count: 1200, seed: 12345 }));
+    setTickError(null);
+  }, [activeSymbolId]);
+
+  const handleOrderFlowImport = useCallback((file: File) => {
+    const reader = new FileReader();
+    reader.onload = (e) => {
+      const text = e.target?.result;
+      if (typeof text !== 'string') return;
+
+      try {
+        const isJson = /\.json$/i.test(file.name);
+        const result = isJson
+          ? parseTicksJson(JSON.parse(text), activeSymbolId)
+          : parseTicksCsv(text, activeSymbolId);
+        setTicks(result.ticks);
+        const messages = [...result.errors, ...result.warnings];
+        setTickError(messages.length > 0 ? messages.slice(0, 4).join(' | ') : null);
+      } catch {
+        setTickError('Order-flow file is not valid CSV or JSON');
+      }
+    };
+    reader.onerror = () => setTickError('Could not read order-flow file');
+    reader.readAsText(file);
+  }, [activeSymbolId]);
+
+  const handleTickFile = useCallback((event: React.ChangeEvent<HTMLInputElement>) => {
+    const file = event.target.files?.[0];
+    if (file) handleOrderFlowImport(file);
+    event.target.value = '';
+  }, [handleOrderFlowImport]);
 
   const startReplay = useCallback(() => {
     if (!startEpochMs || !chartRef.current) return;
@@ -416,6 +458,27 @@ export default function App() {
               ⚠
             </span>
           )}
+          <button onClick={loadDemoTicks} className="px-2 h-[28px] text-[11px] font-medium cursor-pointer border" style={{ borderColor: theme.border, color: theme.text, backgroundColor: theme.panelAlt }} title="Load synthetic ticks for the active symbol">
+            Demo Ticks
+          </button>
+          <button onClick={() => tickFileInputRef.current?.click()} className="px-2 h-[28px] text-[11px] font-medium cursor-pointer border" style={{ borderColor: theme.border, color: theme.text, backgroundColor: theme.panelAlt }} title="Import tick CSV or JSON">
+            Import Ticks
+          </button>
+          <input
+            ref={tickFileInputRef}
+            type="file"
+            accept=".csv,.json"
+            onChange={handleTickFile}
+            className="hidden"
+          />
+          <span className="text-[10px]" style={{ color: ticks.length > 0 ? theme.text : theme.muted }}>
+            {ticks.length > 0 ? `${ticks.length} ticks` : 'NO TICKS'}
+          </span>
+          {tickError && (
+            <span className="text-[10px] text-red-400 ml-1" title={tickError}>
+              ⚠
+            </span>
+          )}
 
           <div className="w-px h-20 bg-[#1f2633] mx-1" />
 
@@ -429,6 +492,11 @@ export default function App() {
             { id: 'supertrend', label: 'Supertrend' },
             { id: 'atr', label: 'ATR' },
             { id: 'stochastic', label: 'Stochastic' },
+            { id: 'order-flow-cvd', label: 'CVD' },
+            { id: 'order-flow-delta', label: 'Delta' },
+            { id: 'order-flow-imbalance', label: 'Imbalance' },
+            { id: 'order-flow-footprint', label: 'Footprint' },
+            { id: 'order-flow-depth', label: 'Depth' },
           ].map(ind => (
             <button key={ind.id} onClick={() => handleIndicatorToggle(ind.id)} className="px-2 h-[32px] text-xs font-medium cursor-pointer" style={{ backgroundColor: activeIndicators.includes(ind.id) ? theme.accent : 'transparent', color: activeIndicators.includes(ind.id) ? '#ffffff' : theme.muted, border: activeIndicators.includes(ind.id) ? `1px solid ${theme.accent}` : '1px solid transparent' }}>{ind.label}</button>
           ))}
@@ -488,7 +556,7 @@ export default function App() {
 
         <main className="flex-1 flex flex-col min-w-0 min-h-0 overflow-hidden">
           <div className="flex-1 relative min-h-[200px] overflow-hidden cursor-crosshair" style={{ backgroundColor: theme.bg }}>
-            <Chart ref={chartRef} symbolId={activeSymbolId} tfId={activeTfId} chartStyle={chartStyle} themeMode={themeMode} activeIndicators={activeIndicators} startTime={startEpochMs ?? undefined} importedBars={dataSource === 'csv' ? importedBars ?? undefined : undefined} dataSource={dataSource} />
+            <Chart ref={chartRef} symbolId={activeSymbolId} tfId={activeTfId} chartStyle={chartStyle} themeMode={themeMode} activeIndicators={activeIndicators} startTime={startEpochMs ?? undefined} importedBars={dataSource === 'csv' ? importedBars ?? undefined : undefined} dataSource={dataSource} ticks={ticks} />
           </div>
 
           <BottomPane open={bottomPaneOpen} onToggle={() => setBottomPaneOpen(o => !o)} tab={bottomTab} onTabChange={setBottomTab as any} theme={theme} bars={activeBars} trades={backtestResult?.trades} onResetView={() => { const c = chartRef.current?.getChart(); if (c) c.applyOptions?.({}) }} />

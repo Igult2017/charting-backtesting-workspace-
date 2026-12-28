@@ -7,6 +7,11 @@ import { findSymbolOrDefault } from '../data/symbols';
 import { findTimeframeOrDefault } from '../data/timeframes';
 import { feed } from '../lib/dataFeed';
 import { WsReplayFeed } from '../lib/wsFeed';
+import { registerOrderFlowIndicators } from '../lib/orderflow/chartIndicators';
+import { setOrderFlowTicks } from '../lib/orderflow/tickStore';
+import type { OrderFlowTick } from '../lib/orderflow/types';
+
+registerOrderFlowIndicators();
 
 const SERIES_TYPE_MAP: Record<string, string> = {
   candles: 'candlestick',
@@ -34,6 +39,7 @@ export interface ChartProps {
   startTime?: number; // epoch ms for backtest start
   importedBars?: Candle[]; // imported CSV bars
   dataSource?: 'synthetic' | 'csv'; // data source
+  ticks?: OrderFlowTick[]; // order-flow ticks for the active symbol
 }
 
 export interface ChartHandle {
@@ -69,6 +75,11 @@ const INDICATOR_LIST = [
   { id: 'supertrend', label: 'Supertrend', pane: 'onchart' },
   { id: 'atr', label: 'ATR', pane: 'pane' },
   { id: 'stochastic', label: 'Stochastic', pane: 'pane' },
+  { id: 'order-flow-cvd', label: 'Order Flow CVD', pane: 'pane' },
+  { id: 'order-flow-delta', label: 'Order Flow Delta', pane: 'pane' },
+  { id: 'order-flow-imbalance', label: 'Order Flow Imbalance', pane: 'pane' },
+  { id: 'order-flow-footprint', label: 'Order Flow Footprint', pane: 'pane' },
+  { id: 'order-flow-depth', label: 'Order Flow Depth', pane: 'pane' },
 ];
 
 export default forwardRef<ChartHandle, ChartProps>(function ChartPanel({
@@ -81,6 +92,7 @@ export default forwardRef<ChartHandle, ChartProps>(function ChartPanel({
   startTime,
   importedBars,
   dataSource = 'synthetic',
+  ticks,
 }: ChartProps, ref) {
   const containerRef = useRef<HTMLDivElement>(null);
   const chartRef = useRef<Chart | null>(null);
@@ -290,6 +302,10 @@ export default forwardRef<ChartHandle, ChartProps>(function ChartPanel({
       indicatorRefs.current.clear();
     };
   }, []);
+
+  useEffect(() => {
+    setOrderFlowTicks(symbolId, ticks ?? []);
+  }, [symbolId, ticks]);
 
   useEffect(() => {
     const chart = chartRef.current;
