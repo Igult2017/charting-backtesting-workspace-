@@ -1,5 +1,6 @@
 import { useEffect, useRef, useState, useImperativeHandle, forwardRef } from 'react';
 import { VelaWorkspace, type VelaWorkspaceOptions } from '@luxalgo/vela/workspace';
+import { DARK_THEME, LIGHT_THEME } from '@luxalgo/vela';
 
 interface BarData {
   time: number;
@@ -17,8 +18,6 @@ interface VelaChartHandle {
   undo: () => void;
   redo: () => void;
   deleteSelected: () => void;
-  toggleEraser: () => void;
-  isErasing: () => boolean;
   _workspace: any;
 }
 
@@ -54,6 +53,7 @@ const VelaChart = forwardRef<VelaChartHandle, VelaChartProps>(({
   const containerRef = useRef<HTMLDivElement>(null);
   const workspaceRef = useRef<any>(null);
   const [isMounted, setIsMounted] = useState(false);
+  const [error, setError] = useState<string | null>(null);
   const barsToUse = dataSource === 'csv' ? importedBars : bars;
 
   useImperativeHandle(ref, () => ({
@@ -101,21 +101,6 @@ const VelaChart = forwardRef<VelaChartHandle, VelaChartProps>(({
         if (cell && cell.chart) cell.chart.deleteSelected();
       }
     },
-    toggleEraser: () => {
-      const ws = workspaceRef.current;
-      if (ws) {
-        const cell = ws.cell('main');
-        if (cell && cell.chart) cell.chart.toggleEraser();
-      }
-    },
-    isErasing: () => {
-      const ws = workspaceRef.current;
-      if (ws) {
-        const cell = ws.cell('main');
-        if (cell && cell.chart) return cell.chart.isErasing();
-      }
-      return false;
-    },
     _workspace: null,
   }), []);
 
@@ -125,9 +110,11 @@ const VelaChart = forwardRef<VelaChartHandle, VelaChartProps>(({
     const activeBars = barsToUse;
     if (activeBars.length === 0) return;
 
-    const options: VelaWorkspaceOptions = {
+    let ws: any = null;
+    try {
+      const options: VelaWorkspaceOptions = {
       layout: false,
-      theme: theme === 'dark' ? 'dark' : 'light',
+      theme: theme === 'dark' ? DARK_THEME : LIGHT_THEME,
       symbol: 'BTCUSD',
       timeframe: '1h',
       priceStyle: 'candles',
@@ -165,7 +152,7 @@ const VelaChart = forwardRef<VelaChartHandle, VelaChartProps>(({
       },
     };
 
-    const ws = new VelaWorkspace(containerRef.current!, options);
+    ws = new VelaWorkspace(containerRef.current!, options);
     workspaceRef.current = ws;
     setIsMounted(true);
 
@@ -174,12 +161,19 @@ const VelaChart = forwardRef<VelaChartHandle, VelaChartProps>(({
     });
 
     onReady?.(ws);
+  } catch (error) {
+    console.error('VelaWorkspace initialization failed:', error);
+    setError(error instanceof Error ? error.message : 'Unknown error');
+    setIsMounted(false);
+  }
 
-    return () => {
+  return () => {
+    if (ws) {
       ws.destroy();
       workspaceRef.current = null;
       setIsMounted(false);
-    };
+    }
+  };
   }, [isMounted, barsToUse, theme]);
 
   useEffect(() => {
@@ -226,11 +220,16 @@ const VelaChart = forwardRef<VelaChartHandle, VelaChartProps>(({
   return (
     <div
       ref={containerRef}
-      style={{ width: '100%', height: '100%', minHeight: '400px' }}
+      style={{ width: '100%', height: '500px', minHeight: '500px' }}
       className="vela-chart-container"
     >
-      {!isMounted && (
-        <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'center', height: '100%', color: '#666' }}>
+      {error && (
+        <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'center', height: '500px', color: '#f23645', padding: '20px', textAlign: 'center' }}>
+          <pre style={{ fontSize: '12px', whiteSpace: 'pre-wrap' }}>Vela Chart Error: {error}</pre>
+        </div>
+      )}
+      {!isMounted && !error && (
+        <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'center', height: '500px', color: '#666' }}>
           Loading Vela chart...
         </div>
       )}

@@ -4,11 +4,6 @@ import path from 'path';
 
 export default defineConfig({
   plugins: [react()],
-  resolve: {
-    alias: {
-      'openalgo-charts': path.resolve(__dirname, './openalgo-charts/src'),
-    },
-  },
   server: {
     port: 5173,
     open: true,
@@ -16,5 +11,8 @@ export default defineConfig({
   build: {
     outDir: 'dist',
     sourcemap: process.env.MODE !== 'production',
+  },
+  optimizeDeps: {
+    exclude: ['openalgo-charts'],
   },
 });
