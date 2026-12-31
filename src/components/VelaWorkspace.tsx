@@ -125,8 +125,23 @@ const VelaWorkspace = forwardRef<VelaWorkspaceHandle, VelaWorkspaceProps>(({
 
   // Only run once on mount
   useEffect(() => {
-    if (mountedRef.current || !containerRef.current) return;
-    if (barsToUse.length === 0) return;
+    console.log('[VelaWorkspace] useEffect triggered', { 
+      mountedRef: mountedRef.current, 
+      containerRef: !!containerRef.current, 
+      barsLength: barsToUse.length 
+    });
+    
+    if (mountedRef.current || !containerRef.current) {
+      console.log('[VelaWorkspace] Early return', { 
+        mountedRef: mountedRef.current, 
+        containerRef: !!containerRef.current 
+      });
+      return;
+    }
+    if (barsToUse.length === 0) {
+      console.log('[VelaWorkspace] No bars to use');
+      return;
+    }
 
     mountedRef.current = true;
 
@@ -166,6 +181,7 @@ const VelaWorkspace = forwardRef<VelaWorkspaceHandle, VelaWorkspaceProps>(({
     };
 
     try {
+      console.log('[VelaWorkspace] Creating VelaWorkspace with options');
       const options: VelaWorkspaceOptions = {
         layout: '4',
         theme: theme === 'dark' ? DARK_THEME : LIGHT_THEME,
@@ -207,11 +223,14 @@ const VelaWorkspace = forwardRef<VelaWorkspaceHandle, VelaWorkspaceProps>(({
       };
 
       ws = new VelaWorkspaceClass(containerRef.current!, options);
+      console.log('[VelaWorkspace] VelaWorkspace created successfully');
       workspaceRef.current = ws;
       setIsMounted(true);
+      console.log('[VelaWorkspace] setIsMounted(true) called, isMounted now:', true);
 
       // Listen to replay state changes - store listeners for cleanup
       const cell = ws.cell('main');
+      console.log('[VelaWorkspace] Main cell:', cell);
       if (cell) {
         const playHandler = () => {
           onReplayChange?.(true, cell.chart.replay.state?.currentIndex ?? 0, barsToUse.length);
@@ -239,10 +258,12 @@ const VelaWorkspace = forwardRef<VelaWorkspaceHandle, VelaWorkspaceProps>(({
       });
 
       onReady?.(ws);
+      console.log('[VelaWorkspace] onReady called');
     } catch (error) {
       console.error('VelaWorkspace initialization failed:', error);
       setError(error instanceof Error ? error.message : 'Unknown error');
       setIsMounted(false);
+      console.log('[VelaWorkspace] Error caught, setIsMounted(false)');
     }
 
     return cleanup;
