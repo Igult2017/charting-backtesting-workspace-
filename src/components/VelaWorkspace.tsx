@@ -182,6 +182,7 @@ const VelaWorkspace = forwardRef<VelaWorkspaceHandle, VelaWorkspaceProps>(({
 
     try {
       console.log('[VelaWorkspace] Creating VelaWorkspace with options');
+      
       const options: VelaWorkspaceOptions = {
         layout: '4',
         theme: theme === 'dark' ? DARK_THEME : LIGHT_THEME,
@@ -204,6 +205,25 @@ const VelaWorkspace = forwardRef<VelaWorkspaceHandle, VelaWorkspaceProps>(({
         indicatorPicker: true,
         sidebar: true,
         bottombar: true,
+        // Configure native topbar with all built-in features
+        topbar: {
+          left: [
+            'symbol',      // Symbol picker with search
+            'compare',     // Compare symbols
+            'timeframes',  // Timeframe picker
+            'style',       // Chart style (candles, line, area, etc.)
+            'layout',      // Layout picker (multi-chart)
+            'indicators',  // Indicator picker
+            'actions',     // Drawing actions
+            'undo-redo',   // Undo/Redo buttons
+          ],
+          right: [
+            'alerts',      // Alerts bell
+            'panels',      // Sidebar toggle
+            'screenshot',  // Screenshot button
+            'fullscreen',  // Fullscreen toggle
+          ],
+        },
         cells: {
           main: {
             symbol,
@@ -227,6 +247,20 @@ const VelaWorkspace = forwardRef<VelaWorkspaceHandle, VelaWorkspaceProps>(({
       workspaceRef.current = ws;
       setIsMounted(true);
       console.log('[VelaWorkspace] setIsMounted(true) called, isMounted now:', true);
+
+      // Check container dimensions after mount
+      setTimeout(() => {
+        const container = containerRef.current;
+        if (container) {
+          console.log('[VelaWorkspace] Container dimensions:', container.clientWidth, container.clientHeight);
+          console.log('[VelaWorkspace] Container children:', container.children.length);
+          const canvas = container.querySelector('canvas');
+          console.log('[VelaWorkspace] Canvas found:', !!canvas);
+          if (canvas) {
+            console.log('[VelaWorkspace] Canvas dimensions:', canvas.width, canvas.height);
+          }
+        }
+      }, 100);
 
       // Listen to replay state changes - store listeners for cleanup
       const cell = ws.cell('main');
@@ -268,6 +302,9 @@ const VelaWorkspace = forwardRef<VelaWorkspaceHandle, VelaWorkspaceProps>(({
 
     return cleanup;
   }, []); // Empty deps - only run once
+
+  // Debug render
+  console.log('[VelaWorkspace] Render', { isMounted, error, hasContainer: !!containerRef.current });
 
   return (
     <div
