@@ -76,7 +76,6 @@ function generateSyntheticBars(symbolId: string, timeframe: string, count: numbe
 export default function App() {
   const [themeMode, setThemeMode] = useState<'dark' | 'light'>('dark');
   const [activeSymbolId, setActiveSymbolId] = useState('EURUSD');
-  const [activeTfId, setActiveTfId] = useState('15m');
   const [chartStyle, setChartStyle] = useState<'candles' | 'hollow' | 'line' | 'area'>('candles');
   const [rightSidebarOpen, setRightSidebarOpen] = useState(true);
   const [bottomPaneOpen, setBottomPaneOpen] = useState(true);
@@ -86,6 +85,9 @@ export default function App() {
   const [magnetMode, setMagnetMode] = useState(false);
   const [backtestResult, setBacktestResult] = useState<BacktestResult | null>(null);
   const [activeIndicators, setActiveIndicators] = useState<string[]>([]);
+
+  // Multi-chart layout state
+  const [activeLayout, setActiveLayout] = useState('2x2');
 
   // Replay / backtest state
   const [replaySpeed, setReplaySpeed] = useState(500);
@@ -99,7 +101,7 @@ export default function App() {
 
   const velaWorkspaceRef = useRef<VelaWorkspaceHandle>(null);
 
-  // Use imported bars when dataSource is 'csv', otherwise chart-generated bars, fallback to synthetic
+  // Generate 5m base bars (finest timeframe for resampling)
   const activeBars = useMemo(() => {
     if (dataSource === 'csv' && importedBars) {
       return importedBars.map(b => ({
@@ -113,8 +115,8 @@ export default function App() {
     }
     const chartBars = velaWorkspaceRef.current?.getBars?.();
     if (chartBars && chartBars.length > 0) return chartBars;
-    return generateSyntheticBars(activeSymbolId, activeTfId, 500);
-  }, [velaWorkspaceRef, dataSource, importedBars, activeSymbolId, activeTfId]);
+    return generateSyntheticBars(activeSymbolId, '5m', 500);
+  }, [velaWorkspaceRef, dataSource, importedBars, activeSymbolId]);
 
   useEffect(() => {
     async function initPersistence() {
@@ -132,7 +134,6 @@ export default function App() {
         if (savedWs) {
           setThemeMode(savedWs.themeMode);
           setActiveSymbolId(savedWs.activeSymbolId);
-          setActiveTfId(savedWs.activeTfId);
           setChartStyle(savedWs.chartStyle);
           setActiveIndicators(savedWs.activeIndicators);
           setMagnetMode(savedWs.magnetMode);
@@ -143,6 +144,7 @@ export default function App() {
           setRightSidebarOpen(savedWs.rightSidebarOpen);
           setBottomPaneOpen(savedWs.bottomPaneOpen);
           setBottomTab(savedWs.bottomTab);
+          setActiveLayout(savedWs.activeLayout ?? '2x2');
         }
         if (importedBars) {
           setImportedBars(importedBars);
@@ -164,7 +166,7 @@ export default function App() {
         await exportWorkspace({
           themeMode,
           activeSymbolId,
-          activeTfId,
+          activeTfId: '5m',
           chartStyle,
           activeIndicators,
           magnetMode,
@@ -175,13 +177,14 @@ export default function App() {
           rightSidebarOpen,
           bottomPaneOpen,
           bottomTab,
+          activeLayout,
         });
       } catch (e) {
         console.warn('Failed to persist workspace:', e);
       }
     }
     persist();
-  }, [themeMode, activeSymbolId, activeTfId, chartStyle, activeIndicators, magnetMode, slippage, commissionPerLot, replaySpeed, sidebarTab, rightSidebarOpen, bottomPaneOpen, bottomTab, isIdbAvailable]);
+  }, [themeMode, activeSymbolId, chartStyle, activeIndicators, magnetMode, slippage, commissionPerLot, replaySpeed, sidebarTab, rightSidebarOpen, bottomPaneOpen, bottomTab, activeLayout, isIdbAvailable]);
 
   // Persist imported bars
   useEffect(() => {
@@ -239,14 +242,14 @@ export default function App() {
     }));
 
     try {
-      const result = runBacktest(bts, activeSymbolId, activeTfId, params, quote.bid, quote.ask, slippage, commissionPerLot);
+      const result = runBacktest(bts, activeSymbolId, '5m', params, quote.bid, quote.ask, slippage, commissionPerLot);
       setBacktestResult(result);
     } catch (e) {
       console.error('Backtest error:', e);
     }
 
     void velaWorkspaceRef.current?.replay?.play?.(0, replaySpeed);
-  }, [activeSymbolId, activeTfId, symbol.pip, quote.bid, quote.ask, replaySpeed, activeBars, slippage, commissionPerLot]);
+  }, [activeSymbolId, symbol.pip, quote.bid, quote.ask, replaySpeed, activeBars, slippage, commissionPerLot]);
 
   return (
     <div className="h-screen w-screen overflow-hidden flex flex-col select-none" style={{ fontFamily: 'Jost, sans-serif', fontSize: '13px', backgroundColor: theme.bg, color: theme.text }}>
@@ -273,8 +276,9 @@ export default function App() {
           })) : []}
           dataSource={dataSource}
           symbol={activeSymbolId}
-          timeframe={activeTfId}
+          timeframe="5m"  // Base timeframe for resampling
           theme={themeMode}
+          layout={activeLayout}
           onReplayClick={startReplay}
           onReady={(ws) => { if (velaWorkspaceRef.current) velaWorkspaceRef.current._workspace = ws; }}
         />

@@ -24,6 +24,7 @@ export interface WorkspaceState {
   rightSidebarOpen: boolean;
   bottomPaneOpen: boolean;
   bottomTab: 'rsi' | 'positions' | 'history' | 'notes';
+  activeLayout: string;
 }
 
 export interface PersistedData {
