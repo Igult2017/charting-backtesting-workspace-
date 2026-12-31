@@ -296,7 +296,7 @@ export default function App() {
       )}
 
       {/* Secondary Symbol Picker Panel */}
-      {false && ( // Disabled for now - using state only
+      {true && (
         <div className="fixed top-16 right-4 z-50 w-[280px] p-3 rounded-none" style={{ backgroundColor: theme.panel, border: `1px solid ${theme.border}`, color: theme.text }}>
           <div className="flex items-center justify-between mb-3">
             <span className="text-xs font-bold" style={{ color: theme.accent }}>Secondary Symbol</span>
