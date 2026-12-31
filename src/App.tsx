@@ -39,8 +39,6 @@ const SYMBOLS = [
   { id: 'SPX500', name: 'SPX500', category: 'INDEX', digits: 2, pip: 0.5 },
 ];
 
-const TIMEFRAMES = ['1m', '5m', '15m', '30m', '1H', '2H', '3H', '4H', '1D', '1W'];
-
 const SYMBOL_BASE_PRICES: Record<string, { bid: number; ask: number }> = {
   EURUSD: { bid: 1.08420, ask: 1.08432 },
   GBPUSD: { bid: 1.26840, ask: 1.26855 },
@@ -208,7 +206,7 @@ export default function App() {
       }
     }
     persist();
-  }, [themeMode, activeSymbolId, activeTfId, activeIndicators, magnetMode, slippage, commissionPerLot, replayStartTime, replaySpeed, sidebarTab, rightSidebarOpen, bottomPaneOpen, isIdbAvailable]);
+  }, [themeMode, activeSymbolId, activeTfId, chartStyle, activeIndicators, magnetMode, slippage, commissionPerLot, replayStartTime, replaySpeed, sidebarTab, rightSidebarOpen, bottomPaneOpen, bottomTab, isIdbAvailable]);
 
   // Persist imported bars
   useEffect(() => {
@@ -255,20 +253,6 @@ export default function App() {
   const theme = themeMode === 'dark'
     ? { bg: '#0b0e14', panel: '#11151f', panelAlt: '#151b28', border: '#1f2633', text: '#e2e8f0', muted: '#94a3b8', accent: '#2962ff', bull: '#089981', bear: '#f23645' }
     : { bg: '#ffffff', panel: '#f8fafc', panelAlt: '#f1f5f9', border: '#e2e8f0', text: '#0f172a', muted: '#64748b', accent: '#2962ff', bull: '#089981', bear: '#f23645' };
-
-  const handleSymbolChange = useCallback((id: string) => {
-    setActiveSymbolId(id);
-    setBacktestResult(null);
-    setTicks([]);
-    setTickError(null);
-    velaWorkspaceRef.current?.setSymbol?.(id);
-  }, []);
-
-  const handleTfChange = useCallback((id: string) => {
-    setActiveTfId(id);
-    setBacktestResult(null);
-    velaWorkspaceRef.current?.setTimeframe?.(id);
-  }, []);
 
   const handleCsvImport = useCallback((event: React.ChangeEvent<HTMLInputElement>) => {
     const file = event.target.files?.[0];
@@ -453,39 +437,9 @@ export default function App() {
         input, select, textarea { color: ${theme.text}; background: ${theme.panelAlt}; border: 1px solid ${theme.border}; }
       `}</style>
 
-      {/* Top toolbar - minimal, Vela handles most UI */}
-      <header className="h-[44px] w-full flex items-center justify-between px-3 border-b shrink-0 z-30" style={{ backgroundColor: theme.panel, borderColor: theme.border }}>
-        <div className="flex items-center gap-2 h-full">
-          <svg width="18" height="18" viewBox="0 0 24 24" fill="none">
-            <rect x="2" y="2" width="20" height="20" stroke={theme.accent} strokeWidth="2" />
-            <rect x="6" y="10" width="3" height="8" fill={theme.bull} />
-            <rect x="11" y="6" width="3" height="12" fill={theme.text} />
-            <rect x="16" y="8" width="3" height="6" fill={theme.bear} />
-          </svg>
-          <span className="font-bold tracking-wider text-sm whitespace-nowrap" style={{ color: theme.text }}>DTB CHART</span>
-        </div>
-
-        <div className="flex items-center h-full gap-2 shrink-0 flex-1 justify-center max-w-[800px]">
-          <div className="flex items-center gap-2 px-2.5 h-[30px] border rounded-none" style={{ borderColor: theme.border, backgroundColor: theme.panelAlt }}>
-            <svg className="w-3 h-3" fill="none" stroke="currentColor" viewBox="0 0 24 24" style={{ color: theme.muted }}>
-              <circle cx="11" cy="11" r="8" /><path d="m21 21l-4.35-4.35" />
-            </svg>
-            <select value={activeSymbolId} onChange={e => handleSymbolChange(e.target.value)} className="bg-transparent border-none text-xs font-semibold cursor-pointer outline-none" style={{ color: theme.text, width: '140px' }}>
-              {SYMBOLS.map(s => (
-                <option key={s.id} value={s.id}>{s.name} ({s.category})</option>
-              ))}
-            </select>
-          </div>
-
-          <div className="w-px h-5 bg-[#1f2633] mx-2" />
-          <span className="text-[10px] font-semibold tracking-wider uppercase" style={{ color: theme.muted }}>TF</span>
-          {TIMEFRAMES.map(tf => (
-            <button key={tf} onClick={() => handleTfChange(tf)} className="px-2 h-[26px] text-[11px] font-semibold cursor-pointer" style={{ backgroundColor: tf === activeTfId ? theme.accent : 'transparent', color: tf === activeTfId ? '#ffffff' : theme.muted }}>
-              {tf}
-            </button>
-          ))}
-
-          <div className="w-px h-5 bg-[#1f2633] mx-2" />
+      {/* Minimal custom overlay for replay controls, costs, data import - positioned over Vela's native UI */}
+      <div className="fixed top-[48px] left-0 right-0 z-40 flex items-center justify-between px-3 gap-2 h-[36px] border-b" style={{ backgroundColor: theme.panel, borderColor: theme.border }}>
+        <div className="flex items-center gap-2 shrink-0">
           <span className="text-[10px] font-semibold tracking-wider uppercase" style={{ color: theme.muted }}>Start</span>
           <div className="flex items-center gap-1">
             <select value={replayStartTime?.year ?? currentYear} onChange={e => setReplayStartTime(prev => prev ? { ...prev, year: parseInt(e.target.value) } : { year: parseInt(e.target.value), month: 1, day: 1, hour: 0, minute: 0 })} className="w-[55px] px-1 py-1 text-[10px] border outline-none" style={{ backgroundColor: theme.panelAlt, borderColor: theme.border, color: theme.text }}>
@@ -510,7 +464,7 @@ export default function App() {
           </div>
         </div>
 
-        <div className="flex items-center h-full gap-1 shrink-0">
+        <div className="flex items-center gap-2 shrink-0 flex-1 justify-center max-w-[600px]">
           <div className="flex items-center gap-1 px-2 h-[30px] border rounded-none" style={{ borderColor: theme.border, backgroundColor: theme.panelAlt }}>
             {!isReplaying
               ? <button onClick={startReplay} className="px-2 h-[26px] text-[11px] font-bold cursor-pointer" style={{ backgroundColor: theme.accent, color: '#fff' }}>
@@ -558,8 +512,9 @@ export default function App() {
             <option value={3.5}>$3.5/lot</option>
             <option value={7}>$7/lot</option>
           </select>
+        </div>
 
-          <div className="w-px h-20 bg-[#1f2633] mx-1" />
+        <div className="flex items-center gap-1 shrink-0">
           <span className="text-[10px] font-semibold tracking-wider uppercase" style={{ color: theme.muted }}>Data</span>
           <button
             onClick={() => fileInputRef.current?.click()}
@@ -616,10 +571,10 @@ export default function App() {
             <svg className="w-5 h-5" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path strokeLinecap="round" strokeLinejoin="round" strokeWidth="1.5" d="M4 6h16M4 12h16M4 18h16" /></svg>
           </button>
         </div>
-      </header>
+      </div>
 
       <div className="flex-1 flex overflow-hidden min-h-0">
-        {/* Vela Workspace - native UI with sidebar, drawing toolbar, bottombar */}
+        {/* Vela Workspace - native UI with topbar, sidebar, drawing toolbar, bottombar */}
         <VelaWorkspace
           ref={velaWorkspaceRef}
           bars={activeBars}

@@ -51,6 +51,8 @@ const VelaWorkspace = forwardRef<VelaWorkspaceHandle, VelaWorkspaceProps>(({
   const workspaceRef = useRef<any>(null);
   const [isMounted, setIsMounted] = useState(false);
   const [error, setError] = useState<string | null>(null);
+  const mountedRef = useRef(false);
+  const replayListenersRef = useRef<{ play: any; pause: any; step: any; end: any } | null>(null);
   const barsToUse = dataSource === 'csv' ? importedBars : bars;
 
   useImperativeHandle(ref, () => ({
@@ -121,13 +123,39 @@ const VelaWorkspace = forwardRef<VelaWorkspaceHandle, VelaWorkspaceProps>(({
     _workspace: null,
   }), []);
 
+  // Only run once on mount
   useEffect(() => {
-    if (!containerRef.current || isMounted) return;
+    if (mountedRef.current || !containerRef.current) return;
+    if (barsToUse.length === 0) return;
 
-    const activeBars = barsToUse;
-    if (activeBars.length === 0) return;
+    mountedRef.current = true;
 
     let ws: any = null;
+    let cleanupDone = false;
+
+    const cleanup = () => {
+      if (cleanupDone) return;
+      cleanupDone = true;
+      
+      // Remove replay event listeners
+      if (replayListenersRef.current && ws) {
+        const cell = ws.cell('main');
+        if (cell && cell.chart) {
+          cell.chart.off('replay:play', replayListenersRef.current.play);
+          cell.chart.off('replay:pause', replayListenersRef.current.pause);
+          cell.chart.off('replay:step', replayListenersRef.current.step);
+          cell.chart.off('replay:end', replayListenersRef.current.end);
+        }
+        replayListenersRef.current = null;
+      }
+
+      if (ws) {
+        ws.destroy();
+        workspaceRef.current = null;
+        setIsMounted(false);
+      }
+    };
+
     try {
       const options: VelaWorkspaceOptions = {
         layout: '4',
@@ -157,7 +185,7 @@ const VelaWorkspace = forwardRef<VelaWorkspaceHandle, VelaWorkspaceProps>(({
             timeframe,
             priceStyle: 'candles',
             bars: 500,
-            data: activeBars.map(b => ({
+            data: barsToUse.map(b => ({
               time: b.time,
               open: b.open,
               high: b.high,
@@ -173,21 +201,28 @@ const VelaWorkspace = forwardRef<VelaWorkspaceHandle, VelaWorkspaceProps>(({
       workspaceRef.current = ws;
       setIsMounted(true);
 
-      // Listen to replay state changes
+      // Listen to replay state changes - store listeners for cleanup
       const cell = ws.cell('main');
       if (cell) {
-        cell.chart.on('replay:play', () => {
-          onReplayChange?.(true, cell.chart.replay.state?.currentIndex ?? 0, activeBars.length);
-        });
-        cell.chart.on('replay:pause', () => {
-          onReplayChange?.(false, cell.chart.replay.state?.currentIndex ?? 0, activeBars.length);
-        });
-        cell.chart.on('replay:step', () => {
-          onReplayChange?.(false, cell.chart.replay.state?.currentIndex ?? 0, activeBars.length);
-        });
-        cell.chart.on('replay:end', () => {
-          onReplayChange?.(false, cell.chart.replay.state?.currentIndex ?? 0, activeBars.length);
-        });
+        const playHandler = () => {
+          onReplayChange?.(true, cell.chart.replay.state?.currentIndex ?? 0, barsToUse.length);
+        };
+        const pauseHandler = () => {
+          onReplayChange?.(false, cell.chart.replay.state?.currentIndex ?? 0, barsToUse.length);
+        };
+        const stepHandler = () => {
+          onReplayChange?.(false, cell.chart.replay.state?.currentIndex ?? 0, barsToUse.length);
+        };
+        const endHandler = () => {
+          onReplayChange?.(false, cell.chart.replay.state?.currentIndex ?? 0, barsToUse.length);
+        };
+
+        replayListenersRef.current = { play: playHandler, pause: pauseHandler, step: stepHandler, end: endHandler };
+
+        cell.chart.on('replay:play', playHandler);
+        cell.chart.on('replay:pause', pauseHandler);
+        cell.chart.on('replay:step', stepHandler);
+        cell.chart.on('replay:end', endHandler);
       }
 
       ws.on('state:changed', () => {
@@ -201,38 +236,8 @@ const VelaWorkspace = forwardRef<VelaWorkspaceHandle, VelaWorkspaceProps>(({
       setIsMounted(false);
     }
 
-    return () => {
-      if (ws) {
-        ws.destroy();
-        workspaceRef.current = null;
-        setIsMounted(false);
-      }
-    };
-  }, [isMounted, barsToUse, theme, symbol, timeframe, onReplayChange]);
-
-  // Update data when bars change
-  useEffect(() => {
-    const ws = workspaceRef.current;
-    if (!ws || !isMounted) return;
-
-    const cell = ws.cell('main');
-    if (!cell) return;
-
-    const activeBars = barsToUse;
-    if (activeBars.length === 0) return;
-
-    // Update the cell's data
-    cell.chart.setData({
-      main: activeBars.map(b => ({
-        time: b.time,
-        open: b.open,
-        high: b.high,
-        low: b.low,
-        close: b.close,
-        volume: b.volume,
-      })),
-    });
-  }, [barsToUse, isMounted]);
+    return cleanup;
+  }, []); // Empty deps - only run once
 
   return (
     <div
