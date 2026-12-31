@@ -1,26 +1,16 @@
 import { useState, useEffect, useRef, useCallback, useMemo } from 'react';
-import { VelaWorkspace, type VelaWorkspaceHandle } from './components/VelaWorkspace';
+import { VelaWorkspace, type VelaWorkspaceHandle, type BacktestResults } from './components/VelaWorkspace';
 import EquityCurve from './components/EquityCurve';
 import { BacktestResult, runBacktest } from './lib/backtest';
 import {
-  importBars,
-  exportBars,
-  importResult,
-  exportResult,
-  importWorkspace,
-  exportWorkspace,
-  isIndexedDbAvailable as checkIdbAvailable,
+  importBars, exportBars, importResult, exportResult,
+  importWorkspace, exportWorkspace, isIndexedDbAvailable as checkIdbAvailable,
 } from './lib/persistence';
 import type { Candle } from './components/Chart';
+import type { RiskSettings } from './lib/persistence';
+import { DEFAULT_RISK_SETTINGS } from './lib/persistence';
 
-interface BarData {
-  time: number;
-  open: number;
-  high: number;
-  low: number;
-  close: number;
-  volume: number;
-}
+interface BarData { time: number; open: number; high: number; low: number; close: number; volume: number; }
 
 const SYMBOLS = [
   { id: 'EURUSD', name: 'EUR/USD', category: 'FX', digits: 5, pip: 0.0001 },
@@ -34,41 +24,21 @@ const SYMBOLS = [
 ];
 
 const SYMBOL_BASE_PRICES: Record<string, { bid: number; ask: number }> = {
-  EURUSD: { bid: 1.08420, ask: 1.08432 },
-  GBPUSD: { bid: 1.26840, ask: 1.26855 },
-  XAUUSD: { bid: 2642.50, ask: 2642.82 },
-  NAS100: { bid: 21480.25, ask: 21481.75 },
-  BTCUSD: { bid: 96420.00, ask: 96438.00 },
-  AUDUSD: { bid: 0.65420, ask: 0.65432 },
-  GBPJPY: { bid: 194.280, ask: 194.320 },
-  SPX500: { bid: 5984.50, ask: 5985.00 },
+  EURUSD: { bid: 1.08420, ask: 1.08432 }, GBPUSD: { bid: 1.26840, ask: 1.26855 },
+  XAUUSD: { bid: 2642.50, ask: 2642.82 }, NAS100: { bid: 21480.25, ask: 21481.75 },
+  BTCUSD: { bid: 96420.00, ask: 96438.00 }, AUDUSD: { bid: 0.65420, ask: 0.65432 },
+  GBPJPY: { bid: 194.280, ask: 194.320 }, SPX500: { bid: 5984.50, ask: 5985.00 },
 };
 
 function generateSyntheticBars(symbolId: string, timeframe: string, count: number = 500): BarData[] {
   const basePrice = SYMBOL_BASE_PRICES[symbolId]?.bid || 1.0;
   const tfMinutes = timeframe === '1m' ? 1 : timeframe === '5m' ? 5 : timeframe === '15m' ? 15 : timeframe === '30m' ? 30 : timeframe === '1H' ? 60 : timeframe === '4H' ? 240 : timeframe === '1D' ? 1440 : 60;
-  const now = Date.now();
-  const bars: BarData[] = [];
-  let price = basePrice;
-  
+  const now = Date.now(); const bars: BarData[] = []; let price = basePrice;
   for (let i = count - 1; i >= 0; i--) {
     const time = now - i * tfMinutes * 60 * 1000;
     const change = (Math.random() - 0.5) * 0.002 * Math.sqrt(tfMinutes);
     price = Math.max(0.0001, price + price * change);
-    const open = price;
-    const high = price * (1 + Math.random() * 0.001);
-    const low = price * (1 - Math.random() * 0.001);
-    const close = price + (Math.random() - 0.5) * 0.001 * price;
-    const volume = Math.random() * 1000 + 100;
-    
-    bars.push({
-      time,
-      open,
-      high,
-      low,
-      close,
-      volume,
-    });
+    bars.push({ time, open: price, high: price * (1 + Math.random() * 0.001), low: price * (1 - Math.random() * 0.001), close: price + (Math.random() - 0.5) * 0.001 * price, volume: Math.random() * 1000 + 100 });
   }
   return bars;
 }
@@ -86,237 +56,200 @@ export default function App() {
   const [backtestResult, setBacktestResult] = useState<BacktestResult | null>(null);
   const [activeIndicators, setActiveIndicators] = useState<string[]>([]);
 
-  // Multi-chart layout state
   const [activeLayout, setActiveLayout] = useState('2x2');
-
-  // Replay / backtest state
   const [replaySpeed, setReplaySpeed] = useState(500);
   const [slippage, setSlippage] = useState(0.0001);
   const [commissionPerLot, setCommissionPerLot] = useState(0.0);
 
-  // Data source state
+  // Risk settings
+  const [riskSettings, setRiskSettings] = useState<RiskSettings>(DEFAULT_RISK_SETTINGS);
+  const [riskSettingsOpen, setRiskSettingsOpen] = useState(false);
+
+  // Results panel
+  const [resultsOpen, setResultsOpen] = useState(false);
+
+  // Data source
   const [importedBars, setImportedBars] = useState<Candle[] | null>(null);
   const [dataSource, setDataSource] = useState<'synthetic' | 'csv'>('synthetic');
-  const [isIdbAvailable, setIsIdbAvailable] = useState<boolean>(false);
+  const [isIdbAvailable, setIsIdbAvailable] = useState(false);
 
   const velaWorkspaceRef = useRef<VelaWorkspaceHandle>(null);
+  const resultsRef = useRef<BacktestResults | null>(null);
 
-  // Generate 5m base bars (finest timeframe for resampling)
   const activeBars = useMemo(() => {
-    if (dataSource === 'csv' && importedBars) {
-      return importedBars.map(b => ({
-        time: b.time,
-        open: b.open,
-        high: b.high,
-        low: b.low,
-        close: b.close,
-        volume: b.volume,
-      }));
-    }
-    const chartBars = velaWorkspaceRef.current?.getBars?.();
-    if (chartBars && chartBars.length > 0) return chartBars;
+    if (dataSource === 'csv' && importedBars) return importedBars.map(b => ({ time: b.time, open: b.open, high: b.high, low: b.low, close: b.close, volume: b.volume }));
+    const chartBars = velaWorkspaceRef.current?.getBars?.(); if (chartBars && chartBars.length > 0) return chartBars;
     return generateSyntheticBars(activeSymbolId, '5m', 500);
   }, [velaWorkspaceRef, dataSource, importedBars, activeSymbolId]);
 
   useEffect(() => {
     async function initPersistence() {
-      const available = checkIdbAvailable();
-      setIsIdbAvailable(available);
-      if (!available) return;
-
+      const available = checkIdbAvailable(); setIsIdbAvailable(available); if (!available) return;
       try {
-        const [savedWs, importedBars, result] = await Promise.all([
-          importWorkspace(),
-          importBars(),
-          importResult(),
-        ]);
-
-        if (savedWs) {
-          setThemeMode(savedWs.themeMode);
-          setActiveSymbolId(savedWs.activeSymbolId);
-          setChartStyle(savedWs.chartStyle);
-          setActiveIndicators(savedWs.activeIndicators);
-          setMagnetMode(savedWs.magnetMode);
-          setSlippage(savedWs.slippage);
-          setCommissionPerLot(savedWs.commissionPerLot);
-          setReplaySpeed(savedWs.replaySpeed);
-          setSidebarTab(savedWs.sidebarTab);
-          setRightSidebarOpen(savedWs.rightSidebarOpen);
-          setBottomPaneOpen(savedWs.bottomPaneOpen);
-          setBottomTab(savedWs.bottomTab);
-          setActiveLayout(savedWs.activeLayout ?? '2x2');
-        }
-        if (importedBars) {
-          setImportedBars(importedBars);
-          setDataSource('csv');
-        }
+        const [savedWs, importedBars, result] = await Promise.all([importWorkspace(), importBars(), importResult()]);
+        if (savedWs) { setThemeMode(savedWs.themeMode); setActiveSymbolId(savedWs.activeSymbolId); setChartStyle(savedWs.chartStyle); setActiveIndicators(savedWs.activeIndicators); setMagnetMode(savedWs.magnetMode); setSlippage(savedWs.slippage); setCommissionPerLot(savedWs.commissionPerLot); setReplaySpeed(savedWs.replaySpeed); setSidebarTab(savedWs.sidebarTab); setRightSidebarOpen(savedWs.rightSidebarOpen); setBottomPaneOpen(savedWs.bottomPaneOpen); setBottomTab(savedWs.bottomTab); setActiveLayout(savedWs.activeLayout ?? '2x2'); if (savedWs.riskSettings) setRiskSettings(savedWs.riskSettings); }
+        if (importedBars) { setImportedBars(importedBars); setDataSource('csv'); }
         if (result) setBacktestResult(result);
-      } catch (e) {
-        console.warn('Failed to load persisted state:', e);
-      }
-    }
-    initPersistence();
+      } catch (e) { console.warn('Failed to load persisted state:', e); }
+    } initPersistence();
   }, []);
 
-  // Persist state whenever it changes
   useEffect(() => {
-    async function persist() {
-      if (!isIdbAvailable) return;
-      try {
-        await exportWorkspace({
-          themeMode,
-          activeSymbolId,
-          activeTfId: '5m',
-          chartStyle,
-          activeIndicators,
-          magnetMode,
-          slippage,
-          commissionPerLot,
-          replaySpeed,
-          sidebarTab,
-          rightSidebarOpen,
-          bottomPaneOpen,
-          bottomTab,
-          activeLayout,
-        });
-      } catch (e) {
-        console.warn('Failed to persist workspace:', e);
-      }
-    }
-    persist();
-  }, [themeMode, activeSymbolId, chartStyle, activeIndicators, magnetMode, slippage, commissionPerLot, replaySpeed, sidebarTab, rightSidebarOpen, bottomPaneOpen, bottomTab, activeLayout, isIdbAvailable]);
+    async function persist() { if (!isIdbAvailable) return; try { await exportWorkspace({ themeMode, activeSymbolId, activeTfId: '5m', chartStyle, activeIndicators, magnetMode, slippage, commissionPerLot, replaySpeed, sidebarTab, rightSidebarOpen, bottomPaneOpen, bottomTab, activeLayout, riskSettings }); } catch (e) { console.warn('Failed to persist workspace:', e); } } persist();
+  }, [themeMode, activeSymbolId, chartStyle, activeIndicators, magnetMode, slippage, commissionPerLot, replaySpeed, sidebarTab, rightSidebarOpen, bottomPaneOpen, bottomTab, activeLayout, riskSettings, isIdbAvailable]);
 
-  // Persist imported bars
-  useEffect(() => {
-    async function persist() {
-      if (!isIdbAvailable || !importedBars) return;
-      try {
-        await exportBars(importedBars);
-      } catch (e) {
-        console.warn('Failed to persist bars:', e);
-      }
-    }
-    persist();
-  }, [importedBars, isIdbAvailable]);
+  useEffect(() => { async function persist() { if (!isIdbAvailable || !importedBars) return; try { await exportBars(importedBars); } catch (e) { console.warn('Failed to persist bars:', e); } } persist(); }, [importedBars, isIdbAvailable]);
 
-  // Persist backtest result
-  useEffect(() => {
-    async function persist() {
-      if (!isIdbAvailable || !backtestResult) return;
-      try {
-        await exportResult(backtestResult);
-      } catch (e) {
-        console.warn('Failed to persist result:', e);
-      }
-    }
-    persist();
-  }, [backtestResult, isIdbAvailable]);
+  useEffect(() => { async function persist() { if (!isIdbAvailable || !backtestResult) return; try { await exportResult(backtestResult); } catch (e) { console.warn('Failed to persist result:', e); } } persist(); }, [backtestResult, isIdbAvailable]);
 
   const symbol = SYMBOLS.find(s => s.id === activeSymbolId) || SYMBOLS[0];
   const quote = SYMBOL_BASE_PRICES[activeSymbolId] || { bid: 0, ask: 0 };
 
-  const theme = themeMode === 'dark'
-    ? { bg: '#0b0e14', panel: '#11151f', panelAlt: '#151b28', border: '#1f2633', text: '#e2e8f0', muted: '#94a3b8', accent: '#2962ff', bull: '#089981', bear: '#f23645' }
-    : { bg: '#ffffff', panel: '#f8fafc', panelAlt: '#f1f5f9', border: '#e2e8f0', text: '#0f172a', muted: '#64748b', accent: '#2962ff', bull: '#089981', bear: '#f23645' };
+  const theme = themeMode === 'dark' ? { bg: '#0b0e14', panel: '#11151f', panelAlt: '#151b28', border: '#1f2633', text: '#e2e8f0', muted: '#94a3b8', accent: '#2962ff', bull: '#089981', bear: '#f23645' } : { bg: '#ffffff', panel: '#f8fafc', panelAlt: '#f1f5f9', border: '#e2e8f0', text: '#0f172a', muted: '#64748b', accent: '#2962ff', bull: '#089981', bear: '#f23645' };
 
-  const startReplay = useCallback(() => {
-    const currentBars = activeBars;
-    if (currentBars.length === 0) return;
+  const handleResultsClick = useCallback((results: BacktestResults | null) => { resultsRef.current = results; setResultsOpen(true); }, []);
+  const handleRiskSettingsClick = useCallback(() => { setRiskSettingsOpen(true); }, []);
+  const handleReplayClick = useCallback(() => { velaWorkspaceRef.current?.replay?.play?.(0, replaySpeed); }, [replaySpeed]);
 
-    const params = {
-      fastPeriod: 20,
-      slowPeriod: 50,
-      lots: 1.0,
-      stopLossPips: 20,
-      takeProfitPips: 40,
-      pipSize: symbol.pip,
-    };
-
-    const bts = currentBars.map((b: BarData) => ({
-      time_ms: b.time,
-      open: b.open,
-      high: b.high,
-      low: b.low,
-      close: b.close,
-      volume: b.volume,
-    }));
-
+  const startBacktest = useCallback(() => {
+    const currentBars = activeBars; if (currentBars.length === 0) return;
+    const params = { fastPeriod: 20, slowPeriod: 50, lots: riskSettings.lotSize, stopLossPips: riskSettings.stopLossPips, takeProfitPips: riskSettings.takeProfitPips, pipSize: symbol.pip };
+    const bts = currentBars.map((b: BarData) => ({ time_ms: b.time, open: b.open, high: b.high, low: b.low, close: b.close, volume: b.volume }));
     try {
       const result = runBacktest(bts, activeSymbolId, '5m', params, quote.bid, quote.ask, slippage, commissionPerLot);
       setBacktestResult(result);
-    } catch (e) {
-      console.error('Backtest error:', e);
-    }
-
+      // Convert to BacktestResults format for Results panel
+      const results: BacktestResults = {
+        totalPnl: result.totalPnl, maxDrawdownPct: result.maxDrawdownPct, winRate: result.winRate,
+        totalTrades: result.totalTrades, profitFactor: result.profitFactor, expectancyR: result.expectancyR,
+        equityCurve: result.equityCurve, trades: result.trades.map(t => ({ id: t.id, symbol: t.symbol, side: t.side, entry: t.entry, exit: t.exit, pnl: t.pnl, r_multiple: t.r_multiple, close_time_ms: t.close_time_ms })),
+      };
+      resultsRef.current = results;
+      velaWorkspaceRef.current?.showResults(results);
+      setResultsOpen(true);
+    } catch (e) { console.error('Backtest error:', e); }
     void velaWorkspaceRef.current?.replay?.play?.(0, replaySpeed);
-  }, [activeSymbolId, symbol.pip, quote.bid, quote.ask, replaySpeed, activeBars, slippage, commissionPerLot]);
+  }, [activeSymbolId, symbol.pip, quote.bid, quote.ask, replaySpeed, activeBars, slippage, commissionPerLot, riskSettings]);
 
   return (
     <div className="h-screen w-screen overflow-hidden flex flex-col select-none" style={{ fontFamily: 'Jost, sans-serif', fontSize: '13px', backgroundColor: theme.bg, color: theme.text }}>
-      <style>{`
-        * { box-sizing: border-box; border-radius: 0px !important; box-shadow: none !important; }
-        ::-webkit-scrollbar { width: 5px; height: 5px; }
-        ::-webkit-scrollbar-track { background: transparent; }
-        ::-webkit-scrollbar-thumb { background: ${theme.border}; }
-        input, select, textarea { color: ${theme.text}; background: ${theme.panelAlt}; border: 1px solid ${theme.border}; }
-      `}</style>
+      <style>{`* { box-sizing: border-box; border-radius: 0px !important; box-shadow: none !important; } ::-webkit-scrollbar { width: 5px; height: 5px; } ::-webkit-scrollbar-track { background: transparent; } ::-webkit-scrollbar-thumb { background: ${theme.border}; } input, select, textarea { color: ${theme.text}; background: ${theme.panelAlt}; border: 1px solid ${theme.border}; }`}</style>
 
-      {/* Vela Workspace - native UI with native topbar, sidebar, drawing toolbar, bottombar */}
       <div className="flex-1 min-h-0 relative">
         <VelaWorkspace
           ref={velaWorkspaceRef}
           bars={activeBars}
-          importedBars={dataSource === 'csv' ? (importedBars ?? []).map(b => ({
-            time: b.time,
-            open: b.open,
-            high: b.high,
-            low: b.low,
-            close: b.close,
-            volume: b.volume,
-          })) : []}
-          dataSource={dataSource}
-          symbol={activeSymbolId}
-          timeframe="5m"  // Base timeframe for resampling
-          theme={themeMode}
-          layout={activeLayout}
-          onReplayClick={startReplay}
+          importedBars={dataSource === 'csv' ? (importedBars ?? []).map(b => ({ time: b.time, open: b.open, high: b.high, low: b.low, close: b.close, volume: b.volume })) : []}
+          dataSource={dataSource} symbol={activeSymbolId} timeframe="5m" theme={themeMode}
+          onReplayClick={handleReplayClick} onResultsClick={handleResultsClick} onRiskSettingsClick={handleRiskSettingsClick}
           onReady={(ws) => { if (velaWorkspaceRef.current) velaWorkspaceRef.current._workspace = ws; }}
         />
       </div>
 
-      {/* Custom floating backtest results panel */}
-      {backtestResult && (
+      {/* Results Panel */}
+      {resultsOpen && resultsRef.current && (
+        <div className="fixed top-16 right-4 z-50 w-[420px] max-h-[80vh] p-3 rounded-none" style={{ backgroundColor: theme.panel, border: `1px solid ${theme.border}`, color: theme.text, overflow: 'auto' }}>
+          <div className="flex items-center justify-between mb-3">
+            <span className="text-xs font-bold" style={{ color: theme.accent }}>Backtest Results</span>
+            <button onClick={() => { setResultsOpen(false); velaWorkspaceRef.current?.showResults?.(null); }} className="p-1 hover:opacity-80" style={{ color: theme.muted }}>✕</button>
+          </div>
+          <div className="grid grid-cols-2 gap-2 text-xs mb-3">
+            <div><div className="text-[10px]" style={{ color: theme.muted }}>Net P&L</div><div className="font-semibold" style={{ color: resultsRef.current!.totalPnl >= 0 ? theme.bull : theme.bear }}>${resultsRef.current!.totalPnl.toFixed(2)}</div></div>
+            <div><div className="text-[10px]" style={{ color: theme.muted }}>Max DD%</div><div className="font-semibold" style={{ color: theme.bear }}>{resultsRef.current!.maxDrawdownPct.toFixed(2)}%</div></div>
+            <div><div className="text-[10px]" style={{ color: theme.muted }}>Win Rate</div><div className="font-semibold" style={{ color: theme.text }}>{resultsRef.current!.winRate.toFixed(1)}%</div></div>
+            <div><div className="text-[10px]" style={{ color: theme.muted }}>Trades</div><div className="font-semibold" style={{ color: theme.text }}>{resultsRef.current!.totalTrades}</div></div>
+            <div><div className="text-[10px]" style={{ color: theme.muted }}>Profit Factor</div><div className="font-semibold" style={{ color: theme.text }}>{resultsRef.current!.profitFactor.toFixed(2)}</div></div>
+            <div><div className="text-[10px]" style={{ color: theme.muted }}>Expectancy R</div><div className="font-semibold" style={{ color: theme.text }}>{resultsRef.current!.expectancyR.toFixed(2)}</div></div>
+          </div>
+          <div className="h-[220px] relative overflow-hidden mb-3">
+            <EquityCurve equityCurve={resultsRef.current!.equityCurve} theme={theme} width={400} height={220} />
+          </div>
+          <div className="text-[10px] mb-2" style={{ color: theme.muted }}>Trade List</div>
+          <div className="max-h-[200px] overflow-auto text-[10px]">
+            <table style={{ width: '100%', borderCollapse: 'collapse' }}>
+              <thead><tr style={{ borderBottom: `1px solid ${theme.border}` }}><th style={{ textAlign: 'left', padding: '2px 4px' }}>Time</th><th style={{ textAlign: 'left', padding: '2px 4px' }}>Side</th><th style={{ textAlign: 'left', padding: '2px 4px' }}>Entry</th><th style={{ textAlign: 'left', padding: '2px 4px' }}>Exit</th><th style={{ textAlign: 'left', padding: '2px 4px' }}>P&L</th><th style={{ textAlign: 'left', padding: '2px 4px' }}>R</th></tr></thead>
+              <tbody>
+                {resultsRef.current!.trades.slice(-20).map(t => (
+                  <tr key={t.id} style={{ borderBottom: `1px solid ${theme.border}` }}>
+                    <td style={{ padding: '2px 4px' }}>{new Date(t.close_time_ms).toLocaleTimeString()}</td>
+                    <td style={{ padding: '2px 4px', color: t.side === 'BUY' ? theme.bull : theme.bear }}>{t.side}</td>
+                    <td style={{ padding: '2px 4px' }}>{t.entry.toFixed(symbol.digits)}</td>
+                    <td style={{ padding: '2px 4px' }}>{t.exit.toFixed(symbol.digits)}</td>
+                    <td style={{ padding: '2px 4px', color: t.pnl >= 0 ? theme.bull : theme.bear }}>${t.pnl.toFixed(2)}</td>
+                    <td style={{ padding: '2px 4px' }}>{t.r_multiple.toFixed(2)}</td>
+                  </tr>
+                ))}
+              </tbody>
+            </table>
+          </div>
+        </div>
+      )}
+
+      {/* Risk Settings Panel */}
+      {riskSettingsOpen && (
+        <div className="fixed top-16 left-4 z-50 w-[360px] p-3 rounded-none" style={{ backgroundColor: theme.panel, border: `1px solid ${theme.border}`, color: theme.text }}>
+          <div className="flex items-center justify-between mb-3">
+            <span className="text-xs font-bold" style={{ color: theme.accent }}>Risk Settings</span>
+            <button onClick={() => setRiskSettingsOpen(false)} className="p-1 hover:opacity-80" style={{ color: theme.muted }}>✕</button>
+          </div>
+          <div className="space-y-3">
+            <div>
+              <label className="text-[10px] font-semibold tracking-wider uppercase block mb-1" style={{ color: theme.muted }}>Risk Mode</label>
+              <select value={riskSettings.riskPerTradeMode} onChange={e => setRiskSettings(rs => ({ ...rs, riskPerTradeMode: e.target.value as 'fixed' | 'pct' }))} className="w-full px-2 py-1 text-[11px] border outline-none" style={{ backgroundColor: theme.panelAlt, borderColor: theme.border, color: theme.text }}>
+                <option value="pct">% of Equity</option>
+                <option value="fixed">Fixed Lots</option>
+              </select>
+            </div>
+            <div>
+              <label className="text-[10px] font-semibold tracking-wider uppercase block mb-1" style={{ color: theme.muted }}>Risk per Trade (%)</label>
+              <input type="number" step="0.1" min="0.1" max="10" value={riskSettings.riskPerTradePct} onChange={e => setRiskSettings(rs => ({ ...rs, riskPerTradePct: parseFloat(e.target.value) }))} className="w-full px-2 py-1 text-[11px] border outline-none" style={{ backgroundColor: theme.panelAlt, borderColor: theme.border, color: theme.text }} />
+            </div>
+            <div>
+              <label className="text-[10px] font-semibold tracking-wider uppercase block mb-1" style={{ color: theme.muted }}>Starting Balance</label>
+              <input type="number" step="100" min="100" value={riskSettings.startingBalance} onChange={e => setRiskSettings(rs => ({ ...rs, startingBalance: parseFloat(e.target.value) }))} className="w-full px-2 py-1 text-[11px] border outline-none" style={{ backgroundColor: theme.panelAlt, borderColor: theme.border, color: theme.text }} />
+            </div>
+            <div>
+              <label className="text-[10px] font-semibold tracking-wider uppercase block mb-1" style={{ color: theme.muted }}>Lot Size (Fixed)</label>
+              <input type="number" step="0.01" min="0.01" max="100" value={riskSettings.lotSize} onChange={e => setRiskSettings(rs => ({ ...rs, lotSize: parseFloat(e.target.value) }))} className="w-full px-2 py-1 text-[11px] border outline-none" style={{ backgroundColor: theme.panelAlt, borderColor: theme.border, color: theme.text }} />
+            </div>
+            <div>
+              <label className="text-[10px] font-semibold tracking-wider uppercase block mb-1" style={{ color: theme.muted }}>Stop Loss (pips)</label>
+              <input type="number" step="1" min="1" max="500" value={riskSettings.stopLossPips} onChange={e => setRiskSettings(rs => ({ ...rs, stopLossPips: parseInt(e.target.value) }))} className="w-full px-2 py-1 text-[11px] border outline-none" style={{ backgroundColor: theme.panelAlt, borderColor: theme.border, color: theme.text }} />
+            </div>
+            <div>
+              <label className="text-[10px] font-semibold tracking-wider uppercase block mb-1" style={{ color: theme.muted }}>Take Profit (pips)</label>
+              <input type="number" step="1" min="1" max="1000" value={riskSettings.takeProfitPips} onChange={e => setRiskSettings(rs => ({ ...rs, takeProfitPips: parseInt(e.target.value) }))} className="w-full px-2 py-1 text-[11px] border outline-none" style={{ backgroundColor: theme.panelAlt, borderColor: theme.border, color: theme.text }} />
+            </div>
+            <div>
+              <label className="text-[10px] font-semibold tracking-wider uppercase block mb-1" style={{ color: theme.muted }}>Max Open Trades</label>
+              <input type="number" step="1" min="1" max="20" value={riskSettings.maxOpenTrades} onChange={e => setRiskSettings(rs => ({ ...rs, maxOpenTrades: parseInt(e.target.value) }))} className="w-full px-2 py-1 text-[11px] border outline-none" style={{ backgroundColor: theme.panelAlt, borderColor: theme.border, color: theme.text }} />
+            </div>
+            <div className="pt-2 border-t" style={{ borderColor: theme.border }}>
+              <button onClick={startBacktest} className="w-full px-2 py-2 text-[11px] font-bold cursor-pointer" style={{ backgroundColor: theme.accent, color: '#fff', border: 'none' }}>
+                Run Backtest
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
+
+      {/* Floating backtest results panel (legacy - keep for compatibility) */}
+      {backtestResult && !resultsOpen && (
         <div className="fixed bottom-4 right-4 w-[360px] p-3 rounded-none shadow-none z-50" style={{ backgroundColor: theme.panel, border: `1px solid ${theme.border}`, color: theme.text }}>
           <div className="flex items-center justify-between mb-2">
             <span className="text-xs font-bold" style={{ color: theme.accent }}>Backtest Results</span>
             <button onClick={() => setBacktestResult(null)} className="p-1 hover:opacity-80" style={{ color: theme.muted }}>✕</button>
           </div>
           <div className="grid grid-cols-2 gap-2 text-xs mb-2">
-            <div>
-              <div className="text-[10px]" style={{ color: theme.muted }}>Net P&L</div>
-              <div className="font-semibold" style={{ color: backtestResult.totalPnl >= 0 ? theme.bull : theme.bear }}>
-                ${backtestResult.totalPnl.toFixed(2)}
-              </div>
-            </div>
-            <div>
-              <div className="text-[10px]" style={{ color: theme.muted }}>Max DD%</div>
-              <div className="font-semibold" style={{ color: theme.bear }}>{backtestResult.maxDrawdownPct.toFixed(2)}%</div>
-            </div>
-            <div>
-              <div className="text-[10px]" style={{ color: theme.muted }}>Win Rate</div>
-              <div className="font-semibold" style={{ color: theme.text }}>{backtestResult.winRate.toFixed(1)}%</div>
-            </div>
-            <div>
-              <div className="text-[10px]" style={{ color: theme.muted }}>Trades</div>
-              <div className="font-semibold" style={{ color: theme.text }}>{backtestResult.totalTrades}</div>
-            </div>
+            <div><div className="text-[10px]" style={{ color: theme.muted }}>Net P&L</div><div className="font-semibold" style={{ color: backtestResult.totalPnl >= 0 ? theme.bull : theme.bear }}>${backtestResult.totalPnl.toFixed(2)}</div></div>
+            <div><div className="text-[10px]" style={{ color: theme.muted }}>Max DD%</div><div className="font-semibold" style={{ color: theme.bear }}>{backtestResult.maxDrawdownPct.toFixed(2)}%</div></div>
+            <div><div className="text-[10px]" style={{ color: theme.muted }}>Win Rate</div><div className="font-semibold" style={{ color: theme.text }}>{backtestResult.winRate.toFixed(1)}%</div></div>
+            <div><div className="text-[10px]" style={{ color: theme.muted }}>Trades</div><div className="font-semibold" style={{ color: theme.text }}>{backtestResult.totalTrades}</div></div>
           </div>
           <div className="h-[200px] relative overflow-hidden">
             <EquityCurve equityCurve={backtestResult.equityCurve} theme={theme} width={340} height={200} />
           </div>
-          <div className="text-[9px] mt-1" style={{ color: theme.muted }}>
-            Equity curve
-          </div>
+          <div className="text-[9px] mt-1" style={{ color: theme.muted }}>Equity curve</div>
         </div>
       )}
     </div>

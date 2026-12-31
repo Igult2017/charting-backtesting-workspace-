@@ -25,7 +25,28 @@ export interface WorkspaceState {
   bottomPaneOpen: boolean;
   bottomTab: 'rsi' | 'positions' | 'history' | 'notes';
   activeLayout: string;
+  riskSettings: RiskSettings;
 }
+
+export interface RiskSettings {
+  riskPerTradePct: number;
+  startingBalance: number;
+  lotSize: number;
+  stopLossPips: number;
+  takeProfitPips: number;
+  maxOpenTrades: number;
+  riskPerTradeMode: 'fixed' | 'pct';
+}
+
+export const DEFAULT_RISK_SETTINGS: RiskSettings = {
+  riskPerTradePct: 1.0,
+  startingBalance: 10000,
+  lotSize: 0.1,
+  stopLossPips: 20,
+  takeProfitPips: 40,
+  maxOpenTrades: 1,
+  riskPerTradeMode: 'pct',
+};
 
 export interface PersistedData {
   workspace: WorkspaceState;
