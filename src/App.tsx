@@ -1,7 +1,6 @@
 import { useState, useEffect, useRef, useCallback, useMemo } from 'react';
-import Chart, { ChartHandle, Candle } from './components/Chart';
+import { VelaChart } from './components/VelaChart';
 import LeftRail from './components/LeftRail';
-import BottomPane from './components/BottomPane';
 import EquityCurve from './components/EquityCurve';
 import { BacktestResult, runBacktest } from './lib/backtest';
 import { validateDataset, makeSyntheticBar, CanonicalBar } from './lib/dataQuality';
@@ -19,6 +18,17 @@ import {
   exportWorkspace,
   isIndexedDbAvailable as checkIdbAvailable,
 } from './lib/persistence';
+import type { Candle } from './components/Chart';
+import type { EquityPoint } from './lib/backtest';
+
+interface BarData {
+  time: number;
+  open: number;
+  high: number;
+  low: number;
+  close: number;
+  volume: number;
+}
 
 const SYMBOLS = [
   { id: 'EURUSD', name: 'EUR/USD', category: 'FX', digits: 5, pip: 0.0001 },
@@ -32,8 +42,6 @@ const SYMBOLS = [
 ];
 
 const TIMEFRAMES = ['1m', '5m', '15m', '30m', '1H', '2H', '3H', '4H', '1D', '1W'];
-
-const CHART_STYLES = ['candles', 'hollow', 'line', 'area'] as const;
 
 const SYMBOL_BASE_PRICES: Record<string, { bid: number; ask: number }> = {
   EURUSD: { bid: 1.08420, ask: 1.08432 },
@@ -50,10 +58,11 @@ export default function App() {
   const [themeMode, setThemeMode] = useState<'dark' | 'light'>('dark');
   const [activeSymbolId, setActiveSymbolId] = useState('EURUSD');
   const [activeTfId, setActiveTfId] = useState('15m');
-  const [chartStyle, setChartStyle] = useState<'candles' | 'hollow' | 'line' | 'area'>('candles');
+  const [chartStyle, _setChartStyle] = useState<'candles' | 'hollow' | 'line' | 'area'>('candles');
   const [rightSidebarOpen, setRightSidebarOpen] = useState(true);
   const [bottomPaneOpen, setBottomPaneOpen] = useState(true);
-  const [bottomTab, setBottomTab] = useState<'rsi' | 'positions' | 'history' | 'notes'>('rsi');
+  const [bottomTab, _setBottomTab] = useState<'rsi' | 'positions' | 'history' | 'notes'>('rsi');
+  const [sidebarTab, setSidebarTab] = useState<'watchlist' | 'objects' | 'alerts'>('watchlist');
   const [activeTool, setActiveTool] = useState<string | null>(null);
   const [magnetMode, setMagnetMode] = useState(false);
   const [backtestResult, setBacktestResult] = useState<BacktestResult | null>(null);
@@ -65,7 +74,6 @@ export default function App() {
   const [replaySpeed, setReplaySpeed] = useState(500);
   const [slippage, setSlippage] = useState(0.0001);
   const [commissionPerLot, setCommissionPerLot] = useState(0.0);
-  const [sidebarTab, setSidebarTab] = useState<'watchlist' | 'objects' | 'alerts'>('watchlist');
 
   // Data source state
   const [importedBars, setImportedBars] = useState<Candle[] | null>(null);
@@ -76,9 +84,9 @@ export default function App() {
   const [replayProgress, setReplayProgress] = useState({ current: 0, total: 0 });
   const [isIdbAvailable, setIsIdbAvailable] = useState<boolean>(false);
 
-  const chartRef = useRef<ChartHandle | null>(null);
   const fileInputRef = useRef<HTMLInputElement>(null);
   const tickFileInputRef = useRef<HTMLInputElement>(null);
+  const velaChartRef = useRef<any>(null);
 
   // Compute start epoch from date picker
   const startEpochMs = useMemo(() => {
@@ -89,12 +97,20 @@ export default function App() {
 
   // Use imported bars when dataSource is 'csv', otherwise chart-generated bars
   const activeBars = useMemo(() => {
-    if (dataSource === 'csv' && importedBars) return importedBars;
-    return chartRef.current?.getBars() ?? [];
-  }, [chartRef, dataSource, importedBars, activeSymbolId, activeTfId, startEpochMs]); // eslint-disable-line react-hooks/exhaustive-deps
+    if (dataSource === 'csv' && importedBars) {
+      return importedBars.map(b => ({
+        time: b.time,
+        open: b.open,
+        high: b.high,
+        low: b.low,
+        close: b.close,
+        volume: b.volume,
+      }));
+    }
+    return velaChartRef.current?.getBars?.() ?? [];
+  }, [velaChartRef, dataSource, importedBars, activeSymbolId, activeTfId, startEpochMs]);
 
   useEffect(() => {
-    // Load persisted state on mount
     async function initPersistence() {
       const available = checkIdbAvailable();
       setIsIdbAvailable(available);
@@ -112,7 +128,6 @@ export default function App() {
           setThemeMode(savedWs.themeMode);
           setActiveSymbolId(savedWs.activeSymbolId);
           setActiveTfId(savedWs.activeTfId);
-          setChartStyle(savedWs.chartStyle);
           setActiveIndicators(savedWs.activeIndicators);
           setMagnetMode(savedWs.magnetMode);
           setSlippage(savedWs.slippage);
@@ -122,7 +137,6 @@ export default function App() {
           setSidebarTab(savedWs.sidebarTab);
           setRightSidebarOpen(savedWs.rightSidebarOpen);
           setBottomPaneOpen(savedWs.bottomPaneOpen);
-          setBottomTab(savedWs.bottomTab);
         }
         if (importedBars) {
           setImportedBars(importedBars);
@@ -138,8 +152,6 @@ export default function App() {
   }, []);
 
   // Persist state whenever it changes
-
-  // Persist state whenever it changes
   useEffect(() => {
     async function persist() {
       if (!isIdbAvailable) return;
@@ -148,7 +160,6 @@ export default function App() {
           themeMode,
           activeSymbolId,
           activeTfId,
-          chartStyle,
           activeIndicators,
           magnetMode,
           slippage,
@@ -158,6 +169,7 @@ export default function App() {
           sidebarTab,
           rightSidebarOpen,
           bottomPaneOpen,
+          chartStyle,
           bottomTab,
         });
       } catch (e) {
@@ -165,7 +177,7 @@ export default function App() {
       }
     }
     persist();
-  }, [themeMode, activeSymbolId, activeTfId, chartStyle, activeIndicators, magnetMode, slippage, commissionPerLot, replayStartTime, replaySpeed, sidebarTab, rightSidebarOpen, bottomPaneOpen, bottomTab, isIdbAvailable]);
+  }, [themeMode, activeSymbolId, activeTfId, activeIndicators, magnetMode, slippage, commissionPerLot, replayStartTime, replaySpeed, sidebarTab, rightSidebarOpen, bottomPaneOpen, isIdbAvailable]);
 
   // Persist imported bars
   useEffect(() => {
@@ -213,7 +225,6 @@ export default function App() {
     ? { bg: '#0b0e14', panel: '#11151f', panelAlt: '#151b28', border: '#1f2633', text: '#e2e8f0', muted: '#94a3b8', accent: '#2962ff', bull: '#089981', bear: '#f23645' }
     : { bg: '#ffffff', panel: '#f8fafc', panelAlt: '#f1f5f9', border: '#e2e8f0', text: '#0f172a', muted: '#64748b', accent: '#2962ff', bull: '#089981', bear: '#f23645' };
 
-  // Sync bars from chart ref whenever chart, symbol, timeframe, or start time changes
   const handleIndicatorToggle = useCallback((id: string) => {
     setActiveIndicators(prev => prev.includes(id) ? prev.filter(i => i !== id) : [...prev, id]);
   }, []);
@@ -245,7 +256,6 @@ export default function App() {
         return;
       }
 
-      // Parse header
       const header = lines[0].split(',').map(h => h.trim().toLowerCase());
       const timeIdx = header.indexOf('time_ms');
       const openIdx = header.indexOf('open');
@@ -284,10 +294,8 @@ export default function App() {
         return;
       }
 
-      // Sort by time
       parsedBars.sort((a, b) => a.time - b.time);
 
-      // Validate with data quality module
       const canonicalBars: CanonicalBar[] = parsedBars.map(b => makeSyntheticBar({
         time_ms: b.time,
         open: b.open,
@@ -303,7 +311,7 @@ export default function App() {
       setBacktestResult(null);
     };
     reader.readAsText(file);
-  }, [activeSymbolId, activeTfId, setBacktestResult]);
+  }, [activeSymbolId, activeTfId]);
 
   const loadDemoTicks = useCallback(() => {
     const demoSymbol = findSymbolOrDefault(activeSymbolId);
@@ -341,10 +349,10 @@ export default function App() {
 
   const setCurrentReplayBar = useCallback((idx: number) => {
     setReplayProgress({ current: idx, total: activeBars.length });
-  }, [activeBars.length, setReplayProgress]);
+  }, [activeBars.length]);
 
   const startReplay = useCallback(() => {
-    if (!startEpochMs || !chartRef.current) return;
+    if (!startEpochMs) return;
     const currentBars = activeBars;
     if (currentBars.length === 0) return;
 
@@ -357,8 +365,7 @@ export default function App() {
       pipSize: symbol.pip,
     };
 
-    // Run backtest through the engine
-    const bts = currentBars.map(b => ({
+    const bts = currentBars.map((b: BarData) => ({
       time_ms: b.time,
       open: b.open,
       high: b.high,
@@ -377,43 +384,53 @@ export default function App() {
     setReplayProgress({ current: 0, total: currentBars.length });
     setCurrentReplayBar(0);
     setIsReplaying(true);
-    chartRef.current?.startReplay(startEpochMs);
-    chartRef.current?.playReplay(replaySpeed);
-  }, [startEpochMs, chartRef, activeSymbolId, activeTfId, symbol.pip, quote.bid, quote.ask, replaySpeed, activeBars, slippage, commissionPerLot, setCurrentReplayBar]);
+  }, [startEpochMs, activeSymbolId, activeTfId, symbol.pip, quote.bid, quote.ask, replaySpeed, activeBars, slippage, commissionPerLot, setCurrentReplayBar]);
 
   const stopReplay = useCallback(() => {
     setIsReplaying(false);
-    chartRef.current?.stopReplay();
     setReplayProgress({ current: 0, total: 0 });
   }, []);
 
   const pauseReplay = useCallback(() => {
     setIsReplaying(false);
-    chartRef.current?.pauseReplay();
   }, []);
 
   const stepReplay = useCallback(() => {
-    chartRef.current?.stepReplay();
-    const state = chartRef.current?.getReplayState();
-    if (!state) return;
-    setReplayProgress({ current: state.currentBarIndex, total: state.totalBars });
-    }, []);
+    // Vela handles step internally
+  }, []);
 
-  // Year options (last 10 years)
   const currentYear = new Date().getUTCFullYear();
   const yearOptions = Array.from({ length: 10 }, (_, i) => currentYear - i);
-
-  // Month options
   const monthOptions = [1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12];
-
-  // Day options
   const dayOptions = Array.from({ length: 31 }, (_, i) => i + 1);
-
-  // Hour options
   const hourOptions = Array.from({ length: 24 }, (_, i) => i);
-
-  // Minute options
   const minuteOptions = Array.from({ length: 60 }, (_, i) => i);
+
+  const replayState = {
+    isPlaying: isReplaying,
+    currentIndex: replayProgress.current,
+    speed: replaySpeed,
+  };
+
+  const handleReplayAction = useCallback((action: 'play' | 'pause' | 'step' | 'stop', _index?: number) => {
+    switch (action) {
+      case 'play':
+        setIsReplaying(true);
+        break;
+      case 'pause':
+        setIsReplaying(false);
+        break;
+      case 'step':
+        // Handle step
+        break;
+      case 'stop':
+        setIsReplaying(false);
+        setReplayProgress({ current: 0, total: 0 });
+        break;
+    }
+  }, []);
+
+  const equityData = backtestResult?.equityCurve?.map((point: EquityPoint) => ({ time: point.time_ms, equity: point.equity, drawdown: point.drawdown_pct })) ?? [];
 
   return (
     <div className="h-screen w-screen overflow-hidden flex flex-col select-none" style={{ fontFamily: 'system-ui, sans-serif', fontSize: '13px', backgroundColor: theme.bg, color: theme.text }}>
@@ -465,8 +482,8 @@ export default function App() {
 
           {/* Chart style */}
           <span className="text-[10px] font-semibold tracking-wider uppercase" style={{ color: theme.muted }}>Style</span>
-          {CHART_STYLES.map(style => (
-            <button key={style} onClick={() => setChartStyle(style)} className="px-2 h-[28px] text-[11px] font-medium cursor-pointer" style={{ backgroundColor: chartStyle === style ? theme.panelAlt : 'transparent', color: chartStyle === style ? theme.text : theme.muted, border: chartStyle === style ? `1px solid ${theme.border}` : '1px solid transparent' }}>{style.charAt(0).toUpperCase() + style.slice(1)}</button>
+          {['candles', 'hollow', 'line', 'area'].map(style => (
+            <button key={style} onClick={() => velaChartRef.current?.setPriceStyle?.(style)} className="px-2 h-[28px] text-[11px] font-medium cursor-pointer" style={{ backgroundColor: 'transparent', color: theme.muted, border: '1px solid transparent' }}>{style.charAt(0).toUpperCase() + style.slice(1)}</button>
           ))}
 
           <div className="w-px h-5 bg-[#1f2633] mx-2" />
@@ -621,7 +638,10 @@ export default function App() {
             {themeMode === 'dark' ? <svg className="w-5 h-5" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path strokeLinecap="round" strokeLinejoin="round" strokeWidth="1.5" d="M12 3v1m0 16v1m9-9h-1M4 12H3m15.364 6.364l-.707-.707M6.343 6.343l-.707-.707m12.728 0l-.707.707M6.343 17.657l-.707.707M16 12a4 4 0 11-8 0 4 4 0 018 0z" /></svg> : <svg className="w-5 h-5" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path strokeLinecap="round" strokeLinejoin="round" strokeWidth="1.5" d="M20.354 15.354A9 9 0 018.646 3.646 9.003 9.003 0 0012 21a9.003 9.003 0 008.354-5.646z" /></svg>}
           </button>
           <button onClick={() => setRightSidebarOpen(o => !o)} className="p-1.5 cursor-pointer hover:opacity-80" style={{ color: rightSidebarOpen ? theme.accent : theme.muted }} title="Toggle Right Panel">
-            <svg className="w-5 h-5" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path strokeLinecap="round" strokeLinejoin="round" strokeWidth="1.5" d="M12 6.253v13m0-13C10.832 5.477 9.246 5 7.5 5S4.168 5.477 3 6.253v13C4.168 18.477 5.754 18 7.5 18s3.332.477 4.5 1.253m0-13C13.168 5.477 14.754 5 16.5 5c1.747 0 3.332.477 4.5 1.253v13C18.832 18.477 17.248 18 15 18s-3.332-.477-4.5-1.253m0-13v13" /></svg>
+            <svg className="w-5 h-5" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path strokeLinecap="round" strokeLinejoin="round" strokeWidth="1.5" d="M12 6.253v13m0-13C10.832 5.477 9.246 5 7.5 5S4.168 5.477 3 6.253v13C4.168 18.477 5.754 18 7.5 18s3.332.477 4.5 1.253m0-13C13.168 5.477 14.754 5 16.5 5c1.747 0 3.332.477 4.5 1.253v13C18.832 18.477 17.248 18 15 18s-3.332-.477 4.5-1.253m0-13v13" /></svg>
+          </button>
+          <button onClick={() => setBottomPaneOpen(o => !o)} className="p-1.5 cursor-pointer hover:opacity-80" style={{ color: bottomPaneOpen ? theme.accent : theme.muted }} title="Toggle Bottom Panel">
+            <svg className="w-5 h-5" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path strokeLinecap="round" strokeLinejoin="round" strokeWidth="1.5" d="M4 6h16M4 12h16M4 18h16" /></svg>
           </button>
         </div>
       </header>
@@ -643,7 +663,7 @@ export default function App() {
         ].map(tool => (
           <button
             key={tool.id ?? 'cursor'}
-            onClick={() => { setActiveTool(tool.id ?? null); chartRef.current?.setActiveTool(tool.id ?? null); }}
+            onClick={() => { setActiveTool(tool.id ?? null); velaChartRef.current?.setActiveTool?.(tool.id ?? null); }}
             className="px-2 h-[30px] text-[11px] font-medium cursor-pointer flex items-center gap-1" style={{
               backgroundColor: activeTool === tool.id ? theme.accent : 'transparent',
               color: activeTool === tool.id ? '#ffffff' : theme.muted,
@@ -654,16 +674,16 @@ export default function App() {
           </button>
         ))}
         <div className="w-px h-5 bg-[#1f2633] mx-1" />
-        <button onClick={() => { chartRef.current?.undo(); }} title="Undo" className="p-1 cursor-pointer" style={{ color: theme.muted }}>
+        <button onClick={() => { velaChartRef.current?.undo?.(); }} title="Undo" className="p-1 cursor-pointer" style={{ color: theme.muted }}>
           ↩
         </button>
-        <button onClick={() => { chartRef.current?.redo(); }} title="Redo" className="p-1 cursor-pointer" style={{ color: theme.muted }}>
+        <button onClick={() => { velaChartRef.current?.redo?.(); }} title="Redo" className="p-1 cursor-pointer" style={{ color: theme.muted }}>
           ↪
         </button>
-        <button onClick={() => { chartRef.current?.deleteSelected(); }} title="Delete selected" className="p-1 cursor-pointer" style={{ color: theme.bear }}>
+        <button onClick={() => { velaChartRef.current?.deleteSelected?.(); }} title="Delete selected" className="p-1 cursor-pointer" style={{ color: theme.bear }}>
           ×
         </button>
-        <button onClick={() => { chartRef.current?.toggleEraser(); }} title="Eraser" className={`p-1 cursor-pointer`} style={{ color: chartRef.current?.isErasing() ? theme.accent : theme.muted }}>
+        <button onClick={() => { velaChartRef.current?.toggleEraser?.(); }} title="Eraser" className={`p-1 cursor-pointer`} style={{ color: velaChartRef.current?.isErasing?.() ? theme.accent : theme.muted }}>
           Eraser
         </button>
       </div>
@@ -672,11 +692,59 @@ export default function App() {
         <LeftRail activeTool={activeTool ?? 'crosshair'} onToolSelect={setActiveTool} magnetMode={magnetMode} onMagnetToggle={() => setMagnetMode(m => !m)} onClearDrawings={() => {}} theme={theme} />
 
         <main className="flex-1 flex flex-col min-w-0 min-h-0 overflow-hidden">
-          <div className="flex-1 relative min-h-[200px] overflow-hidden cursor-crosshair" style={{ backgroundColor: theme.bg }}>
-            <Chart ref={chartRef} symbolId={activeSymbolId} tfId={activeTfId} chartStyle={chartStyle} themeMode={themeMode} activeIndicators={activeIndicators} startTime={startEpochMs ?? undefined} importedBars={dataSource === 'csv' ? importedBars ?? undefined : undefined} dataSource={dataSource} ticks={ticks} />
+          <div className="flex-1 relative min-h-[200px] overflow-hidden" style={{ backgroundColor: theme.bg }}>
+              <VelaChart
+              ref={velaChartRef}
+              bars={activeBars}
+              importedBars={dataSource === 'csv' ? (importedBars ?? []).map(b => ({
+                time: b.time,
+                open: b.open,
+                high: b.high,
+                low: b.low,
+                close: b.close,
+                volume: b.volume,
+              })) : []}
+              dataSource={dataSource}
+              replayState={replayState}
+              _onReplayAction={handleReplayAction}
+              _startTime={startEpochMs ?? undefined}
+              equityData={equityData}
+              theme={themeMode}
+              onReady={(ws) => { velaChartRef.current._workspace = ws; }}
+            />
           </div>
 
-          <BottomPane open={bottomPaneOpen} onToggle={() => setBottomPaneOpen(o => !o)} tab={bottomTab} onTabChange={setBottomTab as any} theme={theme} bars={activeBars} trades={backtestResult?.trades} onResetView={() => { const c = chartRef.current?.getChart(); if (c) c.applyOptions?.({}) }} />
+          {bottomPaneOpen && (
+            <div className="h-[200px] border-t flex shrink-0" style={{ backgroundColor: theme.panel, borderColor: theme.border }}>
+              <div className="flex items-center gap-2 px-2 border-b shrink-0" style={{ borderColor: theme.border }}>
+                {['RSI', 'Positions', 'History', 'Notes'].map((label, i) => {
+                  const tab = i === 0 ? 'rsi' : i === 1 ? 'positions' : i === 2 ? 'history' : 'notes';
+                  return (
+                    <button
+                      key={label}
+                      onClick={() => { /* setBottomTab(tab) */ }}
+                      className={`text-xs font-semibold border-b-2 cursor-pointer px-2 py-1 ${tab === 'rsi' ? `border-${theme.accent}` : 'border-transparent'} ${tab === 'rsi' ? 'text-text' : 'text-muted'}`}
+                      style={{ borderColor: tab === 'rsi' ? theme.accent : 'transparent', color: tab === 'rsi' ? theme.text : theme.muted }}
+                    >
+                      {label}
+                    </button>
+                  );
+                })}
+              </div>
+              <div className="flex-1 overflow-auto p-3 text-[11px]" style={{ color: theme.muted }}>
+                {backtestResult ? (
+                  <div className="grid grid-cols-4 gap-4">
+                    <div><div className="text-[10px]" style={{ color: theme.muted }}>Net P&L</div><div className="font-semibold" style={{ color: backtestResult.totalPnl >= 0 ? theme.bull : theme.bear }}>${backtestResult.totalPnl.toFixed(2)}</div></div>
+                    <div><div className="text-[10px]" style={{ color: theme.muted }}>Max DD%</div><div className="font-semibold" style={{ color: theme.bear }}>{backtestResult.maxDrawdownPct.toFixed(2)}%</div></div>
+                    <div><div className="text-[10px]" style={{ color: theme.muted }}>Win Rate</div><div className="font-semibold" style={{ color: theme.text }}>{backtestResult.winRate.toFixed(1)}%</div></div>
+                    <div><div className="text-[10px]" style={{ color: theme.muted }}>Trades</div><div className="font-semibold" style={{ color: theme.text }}>{backtestResult.totalTrades}</div></div>
+                  </div>
+                ) : (
+                  <div>No backtest results yet. Run a backtest to see results.</div>
+                )}
+              </div>
+            </div>
+          )}
         </main>
 
         {rightSidebarOpen && (
@@ -703,7 +771,7 @@ export default function App() {
                   <div className="space-y-1">
                     {SYMBOLS.map(s => {
                       const q = SYMBOL_BASE_PRICES[s.id];
-                      const chg = ((q.bid - 1.08420) / 1.08420) * 100; // approximate
+                      const chg = ((q.bid - 1.08420) / 1.08420) * 100;
                       const active = s.id === activeSymbolId;
                       return (
                         <div
@@ -733,12 +801,12 @@ export default function App() {
                       );
                     })}
                   </div>
-                  <div className="pt-2 border-t border-[theme.border]">
+                  <div className="pt-2 border-t" style={{ borderColor: theme.border }}>
                     <label className="text-[10px] uppercase tracking-wider font-semibold" style={{ color: theme.muted }}>Export</label>
                     <div className="grid grid-cols-2 gap-1">
                       <button
                         onClick={() => exportBars(activeBars)}
-                        className="px-1.5 py-1 text-[10px] border border-[theme.border] rounded-none cursor-pointer hover:opacity-90" style={{ backgroundColor: theme.panelAlt, color: theme.text }}
+                        className="px-1.5 py-1 text-[10px] border rounded-none cursor-pointer hover:opacity-90" style={{ backgroundColor: theme.panelAlt, color: theme.text, borderColor: theme.border }}
                         disabled={!activeBars || activeBars.length === 0}
                         title="Export bars to IndexedDB"
                       >
@@ -758,7 +826,7 @@ export default function App() {
                           document.body.removeChild(a);
                           URL.revokeObjectURL(url);
                         }}
-                        className="px-1.5 py-1 text-[10px] border border-[theme.border] rounded-none cursor-pointer hover:opacity-90" style={{ backgroundColor: theme.panelAlt, color: theme.text }}
+                        className="px-1.5 py-1 text-[10px] border rounded-none cursor-pointer hover:opacity-90" style={{ backgroundColor: theme.panelAlt, color: theme.text, borderColor: theme.border }}
                         disabled={!backtestResult?.trades || backtestResult.trades.length === 0}
                         title="Export trades to CSV"
                       >
