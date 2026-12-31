@@ -15,6 +15,8 @@ interface CellConfig {
   id: string;
   timeframe: string;
   title?: string;
+  symbol?: string; // Override symbol for this cell (for correlation)
+  useSecondarySymbol?: boolean; // Use secondary symbol from props
 }
 
 interface LayoutPreset {
@@ -51,6 +53,17 @@ const LAYOUT_PRESETS: LayoutPreset[] = [
     { id: 'cell2', timeframe: '1H', title: '1H' },
     { id: 'cell3', timeframe: '15m', title: '15m' },
     { id: 'cell4', timeframe: '5m', title: '5m' },
+  ]},
+  // Correlation presets
+  { id: 'correlation-2', name: 'Correlation 2-Pair (Same TF)', layout: '2x1', cells: [
+    { id: 'main', timeframe: '15m', title: 'Primary', symbol: 'EURUSD' },
+    { id: 'cell2', timeframe: '15m', title: 'Secondary', useSecondarySymbol: true },
+  ]},
+  { id: 'correlation-4', name: 'Correlation 4-Pair Grid', layout: '2x2', cells: [
+    { id: 'main', timeframe: '15m', title: 'Pair 1', symbol: 'EURUSD' },
+    { id: 'cell2', timeframe: '15m', title: 'Pair 2', useSecondarySymbol: true },
+    { id: 'cell3', timeframe: '15m', title: 'Pair 3', symbol: 'AUDUSD' },
+    { id: 'cell4', timeframe: '15m', title: 'Pair 4', symbol: 'NZDUSD' },
   ]},
 ];
 
@@ -144,6 +157,7 @@ interface VelaWorkspaceProps {
   importedBars: BarData[];
   dataSource: 'synthetic' | 'csv';
   symbol: string;
+  secondarySymbol?: string; // For correlation layouts
   timeframe: string;
   theme?: 'dark' | 'light';
   layout?: string;
@@ -155,7 +169,7 @@ interface VelaWorkspaceProps {
 }
 
 const VelaWorkspace = forwardRef<VelaWorkspaceHandle, VelaWorkspaceProps>(({
-  bars, importedBars, dataSource, symbol, timeframe: baseTimeframe = '5m',
+  bars, importedBars, dataSource, symbol, secondarySymbol, timeframe: baseTimeframe = '5m',
   theme = 'dark', layout: layoutId = 'single',
   onReady, onReplayChange, onReplayClick, onResultsClick, onRiskSettingsClick,
 }, ref) => {
@@ -187,17 +201,25 @@ const VelaWorkspace = forwardRef<VelaWorkspaceHandle, VelaWorkspaceProps>(({
     if (!preset) return { main: { data: [] } };
     const cells: Record<string, any> = {};
     for (const cellConfig of preset.cells) {
+      // Determine which symbol to use for this cell
+      let cellSymbol = symbol;
+      if (cellConfig.useSecondarySymbol && secondarySymbol) {
+        cellSymbol = secondarySymbol;
+      } else if (cellConfig.symbol) {
+        cellSymbol = cellConfig.symbol;
+      }
+      
       let cellBars: BarData[];
       if (cellConfig.timeframe === baseTimeframe) cellBars = barsToUse;
       else cellBars = resampleBars(barsToUse, baseTimeframe, cellConfig.timeframe);
       cellBarsRef.current.set(cellConfig.id, cellBars);
       cells[cellConfig.id] = {
-        symbol, timeframe: cellConfig.timeframe, priceStyle: 'candles', bars: 500,
+        symbol: cellSymbol, timeframe: cellConfig.timeframe, priceStyle: 'candles', bars: 500,
         data: cellBars.map(b => ({ time: b.time, open: b.open, high: b.high, low: b.low, close: b.close, volume: b.volume })),
       };
     }
     return cells;
-  }, [barsToUse, baseTimeframe, symbol]);
+  }, [barsToUse, baseTimeframe, symbol, secondarySymbol]);
 
   const buildWorkspaceOptions = useCallback((): VelaWorkspaceOptions => {
     const preset = getLayoutPreset(currentLayoutRef.current);

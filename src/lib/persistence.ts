@@ -26,6 +26,7 @@ export interface WorkspaceState {
   bottomTab: 'rsi' | 'positions' | 'history' | 'notes';
   activeLayout: string;
   riskSettings: RiskSettings;
+  secondarySymbolId: string;
 }
 
 export interface RiskSettings {

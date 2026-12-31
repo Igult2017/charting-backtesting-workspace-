@@ -46,6 +46,7 @@ function generateSyntheticBars(symbolId: string, timeframe: string, count: numbe
 export default function App() {
   const [themeMode, setThemeMode] = useState<'dark' | 'light'>('dark');
   const [activeSymbolId, setActiveSymbolId] = useState('EURUSD');
+  const [secondarySymbolId, setSecondarySymbolId] = useState('GBPUSD');
   const [chartStyle, setChartStyle] = useState<'candles' | 'hollow' | 'line' | 'area'>('candles');
   const [rightSidebarOpen, setRightSidebarOpen] = useState(true);
   const [bottomPaneOpen, setBottomPaneOpen] = useState(true);
@@ -87,7 +88,7 @@ export default function App() {
       const available = checkIdbAvailable(); setIsIdbAvailable(available); if (!available) return;
       try {
         const [savedWs, importedBars, result] = await Promise.all([importWorkspace(), importBars(), importResult()]);
-        if (savedWs) { setThemeMode(savedWs.themeMode); setActiveSymbolId(savedWs.activeSymbolId); setChartStyle(savedWs.chartStyle); setActiveIndicators(savedWs.activeIndicators); setMagnetMode(savedWs.magnetMode); setSlippage(savedWs.slippage); setCommissionPerLot(savedWs.commissionPerLot); setReplaySpeed(savedWs.replaySpeed); setSidebarTab(savedWs.sidebarTab); setRightSidebarOpen(savedWs.rightSidebarOpen); setBottomPaneOpen(savedWs.bottomPaneOpen); setBottomTab(savedWs.bottomTab); setActiveLayout(savedWs.activeLayout ?? '2x2'); if (savedWs.riskSettings) setRiskSettings(savedWs.riskSettings); }
+        if (savedWs) { setThemeMode(savedWs.themeMode); setActiveSymbolId(savedWs.activeSymbolId); setSecondarySymbolId(savedWs.secondarySymbolId ?? 'GBPUSD'); setChartStyle(savedWs.chartStyle); setActiveIndicators(savedWs.activeIndicators); setMagnetMode(savedWs.magnetMode); setSlippage(savedWs.slippage); setCommissionPerLot(savedWs.commissionPerLot); setReplaySpeed(savedWs.replaySpeed); setSidebarTab(savedWs.sidebarTab); setRightSidebarOpen(savedWs.rightSidebarOpen); setBottomPaneOpen(savedWs.bottomPaneOpen); setBottomTab(savedWs.bottomTab); setActiveLayout(savedWs.activeLayout ?? '2x2'); if (savedWs.riskSettings) setRiskSettings(savedWs.riskSettings); }
         if (importedBars) { setImportedBars(importedBars); setDataSource('csv'); }
         if (result) setBacktestResult(result);
       } catch (e) { console.warn('Failed to load persisted state:', e); }
@@ -95,8 +96,8 @@ export default function App() {
   }, []);
 
   useEffect(() => {
-    async function persist() { if (!isIdbAvailable) return; try { await exportWorkspace({ themeMode, activeSymbolId, activeTfId: '5m', chartStyle, activeIndicators, magnetMode, slippage, commissionPerLot, replaySpeed, sidebarTab, rightSidebarOpen, bottomPaneOpen, bottomTab, activeLayout, riskSettings }); } catch (e) { console.warn('Failed to persist workspace:', e); } } persist();
-  }, [themeMode, activeSymbolId, chartStyle, activeIndicators, magnetMode, slippage, commissionPerLot, replaySpeed, sidebarTab, rightSidebarOpen, bottomPaneOpen, bottomTab, activeLayout, riskSettings, isIdbAvailable]);
+    async function persist() { if (!isIdbAvailable) return; try { await exportWorkspace({ themeMode, activeSymbolId, activeTfId: '5m', chartStyle, activeIndicators, magnetMode, slippage, commissionPerLot, replaySpeed, sidebarTab, rightSidebarOpen, bottomPaneOpen, bottomTab, activeLayout, riskSettings, secondarySymbolId }); } catch (e) { console.warn('Failed to persist workspace:', e); } } persist();
+  }, [themeMode, activeSymbolId, secondarySymbolId, chartStyle, activeIndicators, magnetMode, slippage, commissionPerLot, replaySpeed, sidebarTab, rightSidebarOpen, bottomPaneOpen, bottomTab, activeLayout, riskSettings, isIdbAvailable]);
 
   useEffect(() => { async function persist() { if (!isIdbAvailable || !importedBars) return; try { await exportBars(importedBars); } catch (e) { console.warn('Failed to persist bars:', e); } } persist(); }, [importedBars, isIdbAvailable]);
 
@@ -140,7 +141,7 @@ export default function App() {
           ref={velaWorkspaceRef}
           bars={activeBars}
           importedBars={dataSource === 'csv' ? (importedBars ?? []).map(b => ({ time: b.time, open: b.open, high: b.high, low: b.low, close: b.close, volume: b.volume })) : []}
-          dataSource={dataSource} symbol={activeSymbolId} timeframe="5m" theme={themeMode}
+          dataSource={dataSource} symbol={activeSymbolId} secondarySymbol={secondarySymbolId} timeframe="5m" theme={themeMode}
           onReplayClick={handleReplayClick} onResultsClick={handleResultsClick} onRiskSettingsClick={handleRiskSettingsClick}
           onReady={(ws) => { if (velaWorkspaceRef.current) velaWorkspaceRef.current._workspace = ws; }}
         />
