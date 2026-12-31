@@ -415,13 +415,6 @@ export default function App() {
     velaWorkspaceRef.current?.replay?.step?.();
   }, []);
 
-  const currentYear = new Date().getUTCFullYear();
-  const yearOptions = Array.from({ length: 10 }, (_, i) => currentYear - i);
-  const monthOptions = [1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12];
-  const dayOptions = Array.from({ length: 31 }, (_, i) => i + 1);
-  const hourOptions = Array.from({ length: 24 }, (_, i) => i);
-  const minuteOptions = Array.from({ length: 60 }, (_, i) => i);
-
   const handleReplayChange = useCallback((playing: boolean, currentIndex: number, total: number) => {
     setIsReplaying(playing);
     setReplayProgress({ current: currentIndex, total });
@@ -437,120 +430,157 @@ export default function App() {
         input, select, textarea { color: ${theme.text}; background: ${theme.panelAlt}; border: 1px solid ${theme.border}; }
       `}</style>
 
-      {/* Minimal custom overlay for replay controls, costs, data import - positioned over Vela's native UI */}
-      <div className="fixed top-[48px] left-0 right-0 z-40 flex items-center justify-between px-3 gap-2 h-[36px] border-b" style={{ backgroundColor: theme.panel, borderColor: theme.border }}>
-        <div className="flex items-center gap-2 shrink-0">
-          <span className="text-[10px] font-semibold tracking-wider uppercase" style={{ color: theme.muted }}>Start</span>
+      {/* Vela Workspace - native UI with native topbar, sidebar, drawing toolbar, bottombar */}
+      <VelaWorkspace
+        ref={velaWorkspaceRef}
+        bars={activeBars}
+        importedBars={dataSource === 'csv' ? (importedBars ?? []).map(b => ({
+          time: b.time,
+          open: b.open,
+          high: b.high,
+          low: b.low,
+          close: b.close,
+          volume: b.volume,
+        })) : []}
+        dataSource={dataSource}
+        symbol={activeSymbolId}
+        timeframe={activeTfId}
+        theme={themeMode}
+        onReplayChange={handleReplayChange}
+        onReady={(ws) => { if (velaWorkspaceRef.current) velaWorkspaceRef.current._workspace = ws; }}
+      />
+
+      {/* Custom floating panel for controls not in Vela native UI */}
+      <div className="fixed top-16 right-4 z-50 w-[280px] p-3 rounded-none" style={{ backgroundColor: theme.panel, border: `1px solid ${theme.border}`, color: theme.text }}>
+        <div className="flex items-center justify-between mb-2">
+          <span className="text-xs font-bold" style={{ color: theme.accent }}>Controls</span>
+        </div>
+        
+        {/* Date picker for replay start */}
+        <div className="mb-3">
+          <span className="text-[10px] font-semibold tracking-wider uppercase block mb-1" style={{ color: theme.muted }}>Replay Start</span>
           <div className="flex items-center gap-1">
-            <select value={replayStartTime?.year ?? currentYear} onChange={e => setReplayStartTime(prev => prev ? { ...prev, year: parseInt(e.target.value) } : { year: parseInt(e.target.value), month: 1, day: 1, hour: 0, minute: 0 })} className="w-[55px] px-1 py-1 text-[10px] border outline-none" style={{ backgroundColor: theme.panelAlt, borderColor: theme.border, color: theme.text }}>
-              {yearOptions.map(y => <option key={y} value={y}>{y}</option>)}
+            <select value={replayStartTime?.year ?? new Date().getUTCFullYear()} onChange={e => setReplayStartTime(prev => prev ? { ...prev, year: parseInt(e.target.value) } : { year: parseInt(e.target.value), month: 1, day: 1, hour: 0, minute: 0 })} className="w-[55px] px-1 py-1 text-[10px] border outline-none" style={{ backgroundColor: theme.panelAlt, borderColor: theme.border, color: theme.text }}>
+              {Array.from({ length: 10 }, (_, i) => new Date().getUTCFullYear() - i).map(y => <option key={y} value={y}>{y}</option>)}
             </select>
             <span style={{ color: theme.muted }}>-</span>
-            <select value={replayStartTime?.month ?? 1} onChange={e => setReplayStartTime(prev => prev ? { ...prev, month: parseInt(e.target.value) } : { year: currentYear, month: parseInt(e.target.value), day: 1, hour: 0, minute: 0 })} className="w-[35px] px-1 py-1 text-[10px] border outline-none" style={{ backgroundColor: theme.panelAlt, borderColor: theme.border, color: theme.text }}>
-              {monthOptions.map(m => <option key={m} value={m}>{m}</option>)}
+            <select value={replayStartTime?.month ?? 1} onChange={e => setReplayStartTime(prev => prev ? { ...prev, month: parseInt(e.target.value) } : { year: new Date().getUTCFullYear(), month: parseInt(e.target.value), day: 1, hour: 0, minute: 0 })} className="w-[35px] px-1 py-1 text-[10px] border outline-none" style={{ backgroundColor: theme.panelAlt, borderColor: theme.border, color: theme.text }}>
+              {[1,2,3,4,5,6,7,8,9,10,11,12].map(m => <option key={m} value={m}>{m}</option>)}
             </select>
             <span style={{ color: theme.muted }}>-</span>
-            <select value={replayStartTime?.day ?? 1} onChange={e => setReplayStartTime(prev => prev ? { ...prev, day: parseInt(e.target.value) } : { year: currentYear, month: 1, day: parseInt(e.target.value), hour: 0, minute: 0 })} className="w-[35px] px-1 py-1 text-[10px] border outline-none" style={{ backgroundColor: theme.panelAlt, borderColor: theme.border, color: theme.text }}>
-              {dayOptions.map(d => <option key={d} value={d}>{d}</option>)}
+            <select value={replayStartTime?.day ?? 1} onChange={e => setReplayStartTime(prev => prev ? { ...prev, day: parseInt(e.target.value) } : { year: new Date().getUTCFullYear(), month: 1, day: parseInt(e.target.value), hour: 0, minute: 0 })} className="w-[35px] px-1 py-1 text-[10px] border outline-none" style={{ backgroundColor: theme.panelAlt, borderColor: theme.border, color: theme.text }}>
+              {Array.from({ length: 31 }, (_, i) => i + 1).map(d => <option key={d} value={d}>{d}</option>)}
             </select>
             <span style={{ color: theme.muted }}>T</span>
-            <select value={replayStartTime?.hour ?? 0} onChange={e => setReplayStartTime(prev => prev ? { ...prev, hour: parseInt(e.target.value) } : { year: currentYear, month: 1, day: 1, hour: parseInt(e.target.value), minute: 0 })} className="w-[35px] px-1 py-1 text-[10px] border outline-none" style={{ backgroundColor: theme.panelAlt, borderColor: theme.border, color: theme.text }}>
-              {hourOptions.map(h => <option key={h} value={h}>{h}</option>)}
+            <select value={replayStartTime?.hour ?? 0} onChange={e => setReplayStartTime(prev => prev ? { ...prev, hour: parseInt(e.target.value) } : { year: new Date().getUTCFullYear(), month: 1, day: 1, hour: parseInt(e.target.value), minute: 0 })} className="w-[35px] px-1 py-1 text-[10px] border outline-none" style={{ backgroundColor: theme.panelAlt, borderColor: theme.border, color: theme.text }}>
+              {Array.from({ length: 24 }, (_, i) => i).map(h => <option key={h} value={h}>{h}</option>)}
             </select>
             <span style={{ color: theme.muted }}>:</span>
-            <select value={replayStartTime?.minute ?? 0} onChange={e => setReplayStartTime(prev => prev ? { ...prev, minute: parseInt(e.target.value) } : { year: currentYear, month: 1, day: 1, hour: 0, minute: parseInt(e.target.value) })} className="w-[35px] px-1 py-1 text-[10px] border outline-none" style={{ backgroundColor: theme.panelAlt, borderColor: theme.border, color: theme.text }}>
-              {minuteOptions.map(m => <option key={m} value={m}>{m}</option>)}
+            <select value={replayStartTime?.minute ?? 0} onChange={e => setReplayStartTime(prev => prev ? { ...prev, minute: parseInt(e.target.value) } : { year: new Date().getUTCFullYear(), month: 1, day: 1, hour: 0, minute: parseInt(e.target.value) })} className="w-[35px] px-1 py-1 text-[10px] border outline-none" style={{ backgroundColor: theme.panelAlt, borderColor: theme.border, color: theme.text }}>
+              {Array.from({ length: 60 }, (_, i) => i).map(m => <option key={m} value={m}>{m}</option>)}
             </select>
           </div>
         </div>
 
-        <div className="flex items-center gap-2 shrink-0 flex-1 justify-center max-w-[600px]">
-          <div className="flex items-center gap-1 px-2 h-[30px] border rounded-none" style={{ borderColor: theme.border, backgroundColor: theme.panelAlt }}>
-            {!isReplaying
-              ? <button onClick={startReplay} className="px-2 h-[26px] text-[11px] font-bold cursor-pointer" style={{ backgroundColor: theme.accent, color: '#fff' }}>
-                  ▶ Play
+        {/* Replay controls */}
+        <div className="flex items-center gap-1 mb-3">
+          {!isReplaying
+            ? <button onClick={startReplay} className="px-2 h-[26px] text-[11px] font-bold cursor-pointer flex-1" style={{ backgroundColor: theme.accent, color: '#fff' }}>
+                ▶ Play Backtest
+              </button>
+            : <div className="flex items-center gap-1 w-full">
+                <button onClick={pauseReplay} className="px-1.5 h-[26px] text-[11px] font-semibold cursor-pointer flex-1" style={{ color: theme.text, backgroundColor: theme.panelAlt, border: `1px solid ${theme.border}` }}>
+                  ⏸
                 </button>
-              : <div className="flex items-center gap-1">
-                  <button onClick={pauseReplay} className="px-1.5 h-[26px] text-[11px] font-semibold cursor-pointer" style={{ color: theme.text }}>
-                    ⏸
-                  </button>
-                  <button onClick={stepReplay} className="px-1.5 h-[26px] text-[11px] font-semibold cursor-pointer" style={{ color: theme.text }}>
-                    ▸
-                  </button>
-                  <button onClick={stopReplay} className="px-1.5 h-[26px] text-[11px] font-bold cursor-pointer" style={{ color: theme.bear }}>
-                    ⏹
-                  </button>
-                </div>}
-            {isReplaying && (
-              <span className="text-[10px] font-semibold ml-1" style={{ color: theme.muted }}>
-                {replayProgress.current} / {replayProgress.total}
-              </span>
-            )}
-          </div>
+                <button onClick={stepReplay} className="px-1.5 h-[26px] text-[11px] font-semibold cursor-pointer flex-1" style={{ color: theme.text, backgroundColor: theme.panelAlt, border: `1px solid ${theme.border}` }}>
+                  ▸
+                </button>
+                <button onClick={stopReplay} className="px-1.5 h-[26px] text-[11px] font-bold cursor-pointer flex-1" style={{ color: theme.bear, backgroundColor: theme.panelAlt, border: `1px solid ${theme.border}` }}>
+                  ⏹
+                </button>
+              </div>}
+          {isReplaying && (
+            <span className="text-[10px] font-semibold ml-1" style={{ color: theme.muted }}>
+              {replayProgress.current} / {replayProgress.total}
+            </span>
+          )}
+        </div>
 
-          <div className="w-px h-20 bg-[#1f2633] mx-1" />
-          <span className="text-[10px] font-semibold tracking-wider uppercase" style={{ color: theme.muted }}>Speed</span>
-          <select value={replaySpeed} onChange={e => setReplaySpeed(parseInt(e.target.value))} className="w-[45px] px-1 py-1 text-[10px] border outline-none" style={{ backgroundColor: theme.panelAlt, borderColor: theme.border, color: theme.text }}>
+        {/* Replay speed */}
+        <div className="mb-3">
+          <span className="text-[10px] font-semibold tracking-wider uppercase block mb-1" style={{ color: theme.muted }}>Speed</span>
+          <select value={replaySpeed} onChange={e => setReplaySpeed(parseInt(e.target.value))} className="w-full px-1 py-1 text-[10px] border outline-none" style={{ backgroundColor: theme.panelAlt, borderColor: theme.border, color: theme.text }}>
             <option value={1000}>1s</option>
             <option value={500}>500ms</option>
             <option value={250}>250ms</option>
             <option value={100}>100ms</option>
           </select>
-
-          <div className="w-px h-20 bg-[#1f2633] mx-1" />
-          <span className="text-[10px] font-semibold tracking-wider uppercase" style={{ color: theme.muted }}>Slippage</span>
-          <select value={slippage} onChange={e => setSlippage(parseFloat(e.target.value))} className="w-[50px] px-1 py-1 text-[10px] border outline-none" style={{ backgroundColor: theme.panelAlt, borderColor: theme.border, color: theme.text }}>
-            <option value={0}>0</option>
-            <option value={0.0001}>0.1 pip</option>
-            <option value={0.0002}>0.2 pip</option>
-            <option value={0.0005}>0.5 pip</option>
-            <option value={0.001}>1 pip</option>
-          </select>
-          <span className="text-[10px] font-semibold tracking-wider uppercase ml-1" style={{ color: theme.muted }}>Comm</span>
-          <select value={commissionPerLot} onChange={e => setCommissionPerLot(parseFloat(e.target.value))} className="w-[50px] px-1 py-1 text-[10px] border outline-none" style={{ backgroundColor: theme.panelAlt, borderColor: theme.border, color: theme.text }}>
-            <option value={0}>0</option>
-            <option value={3.5}>$3.5/lot</option>
-            <option value={7}>$7/lot</option>
-          </select>
         </div>
 
-        <div className="flex items-center gap-1 shrink-0">
-          <span className="text-[10px] font-semibold tracking-wider uppercase" style={{ color: theme.muted }}>Data</span>
-          <button
-            onClick={() => fileInputRef.current?.click()}
-            className="px-2 h-[26px] text-[11px] font-medium cursor-pointer border" style={{ borderColor: theme.border, color: theme.text, backgroundColor: theme.panelAlt }}
-            title="Import CSV"
-          >
-            Import CSV
-          </button>
-          <input
-            ref={fileInputRef}
-            type="file"
-            accept=".csv"
-            onChange={handleCsvImport}
-            className="hidden"
-          />
-          <span className="text-[10px]" style={{ color: dataSource === 'csv' ? theme.bull : theme.muted }}>
-            {dataSource === 'csv' ? 'CSV' : 'SYNTH'}
-          </span>
-          {csvError && (
-            <span className="text-[10px] text-red-400 ml-1" title={csvError}>
-              ⚠
+        {/* Cost controls */}
+        <div className="grid grid-cols-2 gap-2 mb-3">
+          <div>
+            <span className="text-[10px] font-semibold tracking-wider uppercase block mb-1" style={{ color: theme.muted }}>Slippage</span>
+            <select value={slippage} onChange={e => setSlippage(parseFloat(e.target.value))} className="w-full px-1 py-1 text-[10px] border outline-none" style={{ backgroundColor: theme.panelAlt, borderColor: theme.border, color: theme.text }}>
+              <option value={0}>0</option>
+              <option value={0.0001}>0.1 pip</option>
+              <option value={0.0002}>0.2 pip</option>
+              <option value={0.0005}>0.5 pip</option>
+              <option value={0.001}>1 pip</option>
+            </select>
+          </div>
+          <div>
+            <span className="text-[10px] font-semibold tracking-wider uppercase block mb-1" style={{ color: theme.muted }}>Comm</span>
+            <select value={commissionPerLot} onChange={e => setCommissionPerLot(parseFloat(e.target.value))} className="w-full px-1 py-1 text-[10px] border outline-none" style={{ backgroundColor: theme.panelAlt, borderColor: theme.border, color: theme.text }}>
+              <option value={0}>0</option>
+              <option value={3.5}>$3.5/lot</option>
+              <option value={7}>$7/lot</option>
+            </select>
+          </div>
+        </div>
+
+        {/* Data source */}
+        <div className="mb-3">
+          <span className="text-[10px] font-semibold tracking-wider uppercase block mb-1" style={{ color: theme.muted }}>Data</span>
+          <div className="flex items-center gap-1">
+            <button
+              onClick={() => fileInputRef.current?.click()}
+              className="px-2 h-[26px] text-[11px] font-medium cursor-pointer border flex-1" style={{ borderColor: theme.border, color: theme.text, backgroundColor: theme.panelAlt }}
+              title="Import CSV"
+            >
+              Import CSV
+            </button>
+            <input
+              ref={fileInputRef}
+              type="file"
+              accept=".csv"
+              onChange={handleCsvImport}
+              className="hidden"
+            />
+            <span className="text-[10px]" style={{ color: dataSource === 'csv' ? theme.bull : theme.muted }}>
+              {dataSource === 'csv' ? 'CSV' : 'SYNTH'}
             </span>
-          )}
-          <button onClick={loadDemoTicks} className="px-2 h-[26px] text-[11px] font-medium cursor-pointer border" style={{ borderColor: theme.border, color: theme.text, backgroundColor: theme.panelAlt }} title="Load synthetic ticks for the active symbol">
-            Demo Ticks
-          </button>
-          <button onClick={() => tickFileInputRef.current?.click()} className="px-2 h-[26px] text-[11px] font-medium cursor-pointer border" style={{ borderColor: theme.border, color: theme.text, backgroundColor: theme.panelAlt }} title="Import tick CSV or JSON">
-            Import Ticks
-          </button>
-          <input
-            ref={tickFileInputRef}
-            type="file"
-            accept=".csv,.json"
-            onChange={handleTickFile}
-            className="hidden"
-          />
+            {csvError && (
+              <span className="text-[10px] text-red-400 ml-1" title={csvError}>
+                ⚠
+              </span>
+            )}
+          </div>
+          <div className="flex items-center gap-1 mt-1">
+            <button onClick={loadDemoTicks} className="px-2 h-[26px] text-[11px] font-medium cursor-pointer border flex-1" style={{ borderColor: theme.border, color: theme.text, backgroundColor: theme.panelAlt }} title="Load synthetic ticks for the active symbol">
+              Demo Ticks
+            </button>
+            <button onClick={() => tickFileInputRef.current?.click()} className="px-2 h-[26px] text-[11px] font-medium cursor-pointer border flex-1" style={{ borderColor: theme.border, color: theme.text, backgroundColor: theme.panelAlt }} title="Import tick CSV or JSON">
+              Import Ticks
+            </button>
+            <input
+              ref={tickFileInputRef}
+              type="file"
+              accept=".csv,.json"
+              onChange={handleTickFile}
+              className="hidden"
+            />
+          </div>
           <span className="text-[10px]" style={{ color: ticks.length > 0 ? theme.text : theme.muted }}>
             {ticks.length > 0 ? `${ticks.length} ticks` : 'NO TICKS'}
           </span>
@@ -559,77 +589,44 @@ export default function App() {
               ⚠
             </span>
           )}
-
-          <div className="w-px h-20 bg-[#1f2633] mx-1" />
-          <button onClick={() => setThemeMode(m => m === 'dark' ? 'light' : 'dark')} className="p-1.5 cursor-pointer hover:opacity-80" style={{ color: theme.text }} title="Toggle theme">
-            {themeMode === 'dark' ? <svg className="w-5 h-5" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path strokeLinecap="round" strokeLinejoin="round" strokeWidth="1.5" d="M12 3v1m0 16v1m9-9h-1M4 12H3m15.364 6.364l-.707-.707M6.343 6.343l-.707-.707m12.728 0l-.707.707M6.343 17.657l-.707.707M16 12a4 4 0 11-8 0 4 4 0 018 0z" /></svg> : <svg className="w-5 h-5" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path strokeLinecap="round" strokeLinejoin="round" strokeWidth="1.5" d="M20.354 15.354A9 9 0 018.646 3.646 9.003 9.003 0 0012 21a9.003 9.003 0 008.354-5.646z" /></svg>}
-          </button>
-          <button onClick={() => setRightSidebarOpen(o => !o)} className="p-1.5 cursor-pointer hover:opacity-80" style={{ color: rightSidebarOpen ? theme.accent : theme.muted }} title="Toggle Right Panel">
-            <svg className="w-5 h-5" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path strokeLinecap="round" strokeLinejoin="round" strokeWidth="1.5" d="M12 6.253v13m0-13C10.832 5.477 9.246 5 7.5 5S4.168 5.477 3 6.253v13C4.168 18.477 5.754 18 7.5 18s3.332.477 4.5 1.253m0-13C13.168 5.477 14.754 5 16.5 5c1.747 0 3.332.477 4.5 1.253v13C18.832 18.477 17.248 18 15 18s-3.332-.477 4.5-1.253m0-13v13" /></svg>
-          </button>
-          <button onClick={() => setBottomPaneOpen(o => !o)} className="p-1.5 cursor-pointer hover:opacity-80" style={{ color: bottomPaneOpen ? theme.accent : theme.muted }} title="Toggle Bottom Panel">
-            <svg className="w-5 h-5" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path strokeLinecap="round" strokeLinejoin="round" strokeWidth="1.5" d="M4 6h16M4 12h16M4 18h16" /></svg>
-          </button>
         </div>
       </div>
 
-      <div className="flex-1 flex overflow-hidden min-h-0">
-        {/* Vela Workspace - native UI with topbar, sidebar, drawing toolbar, bottombar */}
-        <VelaWorkspace
-          ref={velaWorkspaceRef}
-          bars={activeBars}
-          importedBars={dataSource === 'csv' ? (importedBars ?? []).map(b => ({
-            time: b.time,
-            open: b.open,
-            high: b.high,
-            low: b.low,
-            close: b.close,
-            volume: b.volume,
-          })) : []}
-          dataSource={dataSource}
-          symbol={activeSymbolId}
-          timeframe={activeTfId}
-          theme={themeMode}
-          onReplayChange={handleReplayChange}
-          onReady={(ws) => { if (velaWorkspaceRef.current) velaWorkspaceRef.current._workspace = ws; }}
-        />
-
-        {/* Custom floating backtest results panel */}
-        {backtestResult && (
-          <div className="fixed bottom-4 right-4 w-[360px] p-3 rounded-none shadow-none z-50" style={{ backgroundColor: theme.panel, border: `1px solid ${theme.border}`, color: theme.text }}>
-            <div className="flex items-center justify-between mb-2">
-              <span className="text-xs font-bold" style={{ color: theme.accent }}>Backtest Results</span>
-              <button onClick={() => setBacktestResult(null)} className="p-1 hover:opacity-80" style={{ color: theme.muted }}>✕</button>
-            </div>
-            <div className="grid grid-cols-2 gap-2 text-xs mb-2">
-              <div>
-                <div className="text-[10px]" style={{ color: theme.muted }}>Net P&L</div>
-                <div className="font-semibold" style={{ color: backtestResult.totalPnl >= 0 ? theme.bull : theme.bear }}>
-                  ${backtestResult.totalPnl.toFixed(2)}
-                </div>
-              </div>
-              <div>
-                <div className="text-[10px]" style={{ color: theme.muted }}>Max DD%</div>
-                <div className="font-semibold" style={{ color: theme.bear }}>{backtestResult.maxDrawdownPct.toFixed(2)}%</div>
-              </div>
-              <div>
-                <div className="text-[10px]" style={{ color: theme.muted }}>Win Rate</div>
-                <div className="font-semibold" style={{ color: theme.text }}>{backtestResult.winRate.toFixed(1)}%</div>
-              </div>
-              <div>
-                <div className="text-[10px]" style={{ color: theme.muted }}>Trades</div>
-                <div className="font-semibold" style={{ color: theme.text }}>{backtestResult.totalTrades}</div>
+      {/* Custom floating backtest results panel */}
+      {backtestResult && (
+        <div className="fixed bottom-4 right-4 w-[360px] p-3 rounded-none shadow-none z-50" style={{ backgroundColor: theme.panel, border: `1px solid ${theme.border}`, color: theme.text }}>
+          <div className="flex items-center justify-between mb-2">
+            <span className="text-xs font-bold" style={{ color: theme.accent }}>Backtest Results</span>
+            <button onClick={() => setBacktestResult(null)} className="p-1 hover:opacity-80" style={{ color: theme.muted }}>✕</button>
+          </div>
+          <div className="grid grid-cols-2 gap-2 text-xs mb-2">
+            <div>
+              <div className="text-[10px]" style={{ color: theme.muted }}>Net P&L</div>
+              <div className="font-semibold" style={{ color: backtestResult.totalPnl >= 0 ? theme.bull : theme.bear }}>
+                ${backtestResult.totalPnl.toFixed(2)}
               </div>
             </div>
-            <div className="h-[200px] relative overflow-hidden">
-              <EquityCurve equityCurve={backtestResult.equityCurve} theme={theme} width={340} height={200} />
+            <div>
+              <div className="text-[10px]" style={{ color: theme.muted }}>Max DD%</div>
+              <div className="font-semibold" style={{ color: theme.bear }}>{backtestResult.maxDrawdownPct.toFixed(2)}%</div>
             </div>
-            <div className="text-[9px] mt-1" style={{ color: theme.muted }}>
-              Equity curve
+            <div>
+              <div className="text-[10px]" style={{ color: theme.muted }}>Win Rate</div>
+              <div className="font-semibold" style={{ color: theme.text }}>{backtestResult.winRate.toFixed(1)}%</div>
+            </div>
+            <div>
+              <div className="text-[10px]" style={{ color: theme.muted }}>Trades</div>
+              <div className="font-semibold" style={{ color: theme.text }}>{backtestResult.totalTrades}</div>
             </div>
           </div>
-        )}
-      </div>
+          <div className="h-[200px] relative overflow-hidden">
+            <EquityCurve equityCurve={backtestResult.equityCurve} theme={theme} width={340} height={200} />
+          </div>
+          <div className="text-[9px] mt-1" style={{ color: theme.muted }}>
+            Equity curve
+          </div>
+        </div>
+      )}
     </div>
   );
 }
