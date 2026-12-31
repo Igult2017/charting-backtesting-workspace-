@@ -137,14 +137,23 @@ const VelaWorkspace = forwardRef<VelaWorkspaceHandle, VelaWorkspaceProps>(({
       if (cleanupDone) return;
       cleanupDone = true;
       
-      // Remove replay event listeners
+      // Remove replay event listeners - try multiple possible method names
       if (replayListenersRef.current && ws) {
         const cell = ws.cell('main');
         if (cell && cell.chart) {
-          cell.chart.off('replay:play', replayListenersRef.current.play);
-          cell.chart.off('replay:pause', replayListenersRef.current.pause);
-          cell.chart.off('replay:step', replayListenersRef.current.step);
-          cell.chart.off('replay:end', replayListenersRef.current.end);
+          const chart = cell.chart;
+          const listeners = replayListenersRef.current;
+          const methods = ['off', 'removeListener', 'removeEventListener'];
+          
+          for (const method of methods) {
+            if (typeof chart[method] === 'function') {
+              chart[method]('replay:play', listeners.play);
+              chart[method]('replay:pause', listeners.pause);
+              chart[method]('replay:step', listeners.step);
+              chart[method]('replay:end', listeners.end);
+              break;
+            }
+          }
         }
         replayListenersRef.current = null;
       }
