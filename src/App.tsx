@@ -1,7 +1,7 @@
 import { useState, useEffect, useRef, useCallback, useMemo } from 'react';
 import { VelaWorkspace, type VelaWorkspaceHandle, type BacktestResults } from './components/VelaWorkspace';
 import EquityCurve from './components/EquityCurve';
-import { BacktestResult, runBacktest } from './lib/backtest';
+import { BacktestResult } from './lib/backtest';
 import {
   importBars, exportBars, importResult, exportResult,
   importWorkspace, exportWorkspace, isIndexedDbAvailable as checkIdbAvailable,
@@ -120,7 +120,8 @@ export default function App() {
   const [correlationOpen, setCorrelationOpen] = useState(false);
   const [correlationValue, _setCorrelationValue] = useState<number | null>(null);
   const [correlationHistory, setCorrelationHistory] = useState<number[]>([]);
-  const rollingWindow = 50;
+  const [rollingWindow, setRollingWindow] = useState(50);
+  const correlationCanvasRef = useRef<HTMLCanvasElement>(null);
 
   // Calculate Pearson correlation between two return series
   const _calculateCorrelation = useCallback((returns1: number[], returns2: number[]): number => {
@@ -152,7 +153,7 @@ export default function App() {
   void _computeReturns;
 
   // Calculate correlation between primary and secondary symbols during replay
-  const _updateCorrelation = useCallback(() => {
+  const updateCorrelation = useCallback(() => {
     const preset = velaWorkspaceRef.current?.getLayoutPresets?.()?.find(p => p.id === activeLayout);
     if (!preset) return;
     
@@ -160,38 +161,218 @@ export default function App() {
     const secondaryCell = preset.cells.find(c => c.useSecondarySymbol);
     if (!primaryCell || !secondaryCell) return;
     
-    // For now, calculate from active bars if we have both symbols' data
-    // In a full implementation, we'd access per-cell bar data
-  }, [activeLayout]);
-  void _updateCorrelation;
+    const primaryBars = velaWorkspaceRef.current?.getCellBars?.(primaryCell.id) ?? [];
+    const secondaryBars = velaWorkspaceRef.current?.getCellBars?.(secondaryCell.id) ?? [];
+    
+    if (primaryBars.length < 2 || secondaryBars.length < 2) return;
+    
+    const primaryReturns = _computeReturns(primaryBars);
+    const secondaryReturns = _computeReturns(secondaryBars);
+    
+    const correlation = _calculateCorrelation(primaryReturns, secondaryReturns);
+    _setCorrelationValue(correlation);
+    setCorrelationHistory(prev => [...prev.slice(-(rollingWindow - 1)), correlation]);
+  }, [activeLayout, _computeReturns, _calculateCorrelation, rollingWindow]);
+  void updateCorrelation;
 
-  const _handleReplayChange = useCallback((_playing: boolean, _currentIndex: number, _total: number) => {
+  const handleReplayChange = useCallback((playing: boolean, _currentIndex: number, _total: number) => {
     // Update correlation during replay
-    if (activeLayout.startsWith('correlation')) {
-      // Correlation update would happen here
+    if (playing && activeLayout.startsWith('correlation')) {
+      updateCorrelation();
     }
-  }, [activeLayout]);
-  void _handleReplayChange;
+  }, [activeLayout, updateCorrelation]);
+  void handleReplayChange;
 
-  const startBacktest = useCallback(() => {
+  // Render correlation history chart
+  useEffect(() => {
+    const canvas = correlationCanvasRef.current;
+    if (!canvas) return;
+    
+    const ctx = canvas.getContext('2d');
+    if (!ctx) return;
+    
+    const history = correlationHistory;
+    if (history.length < 2) return;
+    
+    const width = canvas.width;
+    const height = canvas.height;
+    const padding = 20;
+    
+    // Clear canvas
+    ctx.clearRect(0, 0, width, height);
+    
+    // Draw grid
+    ctx.strokeStyle = '#1f2633';
+    ctx.lineWidth = 0.5;
+    for (let i = 1; i < 4; i++) {
+      const y = padding + (height - 2 * padding) * i / 4;
+      ctx.beginPath();
+      ctx.moveTo(padding, y);
+      ctx.lineTo(width - padding, y);
+      ctx.stroke();
+    }
+    for (let i = 1; i < 10; i++) {
+      const x = padding + (width - 2 * padding) * i / 10;
+      ctx.beginPath();
+      ctx.moveTo(x, padding);
+      ctx.lineTo(x, height - padding);
+      ctx.stroke();
+    }
+    
+    // Draw zero line
+    const zeroY = padding + (height - 2 * padding) * 0.5;
+    ctx.strokeStyle = '#64748b';
+    ctx.lineWidth = 1;
+    ctx.setLineDash([5, 5]);
+    ctx.beginPath();
+    ctx.moveTo(padding, zeroY);
+    ctx.lineTo(width - padding, zeroY);
+    ctx.stroke();
+    ctx.setLineDash([]);
+    
+    // Draw correlation line
+    ctx.strokeStyle = '#2962ff';
+    ctx.lineWidth = 2;
+    ctx.lineCap = 'round';
+    ctx.lineJoin = 'round';
+    ctx.beginPath();
+    
+    history.forEach((value, index) => {
+      const x = padding + (width - 2 * padding) * index / (history.length - 1);
+      const y = padding + (height - 2 * padding) * (0.5 - value / 2);
+      if (index === 0) {
+        ctx.moveTo(x, y);
+      } else {
+        ctx.lineTo(x, y);
+      }
+    });
+    ctx.stroke();
+    
+    // Draw current value dot
+    const lastValue = history[history.length - 1];
+    const lastX = width - padding;
+    const lastY = padding + (height - 2 * padding) * (0.5 - lastValue / 2);
+    ctx.fillStyle = lastValue > 0.5 ? '#089981' : lastValue < -0.5 ? '#f23645' : '#e2e8f0';
+    ctx.beginPath();
+    ctx.arc(lastX, lastY, 4, 0, Math.PI * 2);
+    ctx.fill();
+  }, [correlationHistory]);
+  void 0;
+
+  // Auth state
+  const [authToken, setAuthToken] = useState<string | null>(() => localStorage.getItem('bt_auth_token'));
+  const [_userId, _setUserId] = useState<string | null>(() => localStorage.getItem('bt_user_id'));
+  const usernameRef = useRef<HTMLInputElement>(null);
+  const passwordRef = useRef<HTMLInputElement>(null);
+
+  const saveAuth = useCallback((token: string, userId: string) => {
+    localStorage.setItem('bt_auth_token', token);
+    localStorage.setItem('bt_user_id', userId);
+    setAuthToken(token);
+    // _setUserId(userId); // state not used directly
+  }, []);
+
+  const _clearAuth = useCallback(() => {
+    localStorage.removeItem('bt_auth_token');
+    localStorage.removeItem('bt_user_id');
+    setAuthToken(null);
+    // _setUserId(null);
+  }, []);
+  void _clearAuth;
+
+  const apiFetch = useCallback(async (url: string, options: RequestInit = {}) => {
+    const headers = new Headers(options.headers);
+    headers.set('Content-Type', 'application/json');
+    if (authToken) headers.set('Authorization', `Bearer ${authToken}`);
+    const res = await fetch(`http://localhost:3030${url}`, { ...options, headers });
+    if (!res.ok) {
+      const err = await res.json().catch(() => ({ message: 'Request failed' }));
+      throw new Error(err.message || `HTTP ${res.status}`);
+    }
+    return res.json();
+  }, [authToken]);
+
+  const handleLogin = useCallback(async (username: string, password: string) => {
+    const res = await apiFetch('/api/v1/auth/login', {
+      method: 'POST',
+      body: JSON.stringify({ username, password }),
+    });
+    saveAuth(res.token, res.user_id);
+  }, [apiFetch, saveAuth]);
+
+  const handleRegister = useCallback(async (username: string, password: string) => {
+    const res = await apiFetch('/api/v1/auth/register', {
+      method: 'POST',
+      body: JSON.stringify({ username, password }),
+    });
+    saveAuth(res.token, res.user_id);
+  }, [apiFetch, saveAuth]);
+
+  const startBacktest = useCallback(async () => {
+    if (!authToken) {
+      alert('Please log in first');
+      return;
+    }
     const currentBars = activeBars; if (currentBars.length === 0) return;
     const params = { fastPeriod: 20, slowPeriod: 50, lots: riskSettings.lotSize, stopLossPips: riskSettings.stopLossPips, takeProfitPips: riskSettings.takeProfitPips, pipSize: symbol.pip };
-    const bts = currentBars.map((b: BarData) => ({ time_ms: b.time, open: b.open, high: b.high, low: b.low, close: b.close, volume: b.volume }));
+    
     try {
-      const result = runBacktest(bts, activeSymbolId, '5m', params, quote.bid, quote.ask, slippage, commissionPerLot);
-      setBacktestResult(result);
-      // Convert to BacktestResults format for Results panel
-      const results: BacktestResults = {
-        totalPnl: result.totalPnl, maxDrawdownPct: result.maxDrawdownPct, winRate: result.winRate,
-        totalTrades: result.totalTrades, profitFactor: result.profitFactor, expectancyR: result.expectancyR,
-        equityCurve: result.equityCurve, trades: result.trades.map(t => ({ id: t.id, symbol: t.symbol, side: t.side, entry: t.entry, exit: t.exit, pnl: t.pnl, r_multiple: t.r_multiple, close_time_ms: t.close_time_ms })),
+      // Create session via API
+      const sessionRes = await apiFetch('/api/v1/sessions', {
+        method: 'POST',
+        body: JSON.stringify({
+          symbol: activeSymbolId,
+          start_ts: currentBars[0].time,
+          end_ts: currentBars[currentBars.length - 1].time,
+          initial_balance: riskSettings.startingBalance,
+          fast_period: params.fastPeriod,
+          slow_period: params.slowPeriod,
+          lots: params.lots,
+          stop_loss_pips: params.stopLossPips,
+          take_profit_pips: params.takeProfitPips,
+          slippage,
+          commission_per_lot: commissionPerLot,
+        }),
+      });
+      
+      const sessionId = sessionRes.id;
+      
+      // Start backtest via WebSocket
+      velaWorkspaceRef.current?.replay?.play?.(0, replaySpeed);
+      
+      // Poll for results
+      const pollResults = async () => {
+        try {
+          const run = await apiFetch(`/api/v1/runs/${sessionId}`);
+          if (run.status === 'done') {
+            const results: BacktestResults = {
+              totalPnl: run.total_pnl,
+              maxDrawdownPct: run.max_dd_pct,
+              winRate: run.win_rate,
+              totalTrades: run.trade_count,
+              profitFactor: run.profit_factor,
+              expectancyR: run.expectancy_r,
+              equityCurve: run.equity_curve || [],
+              trades: run.trades || [],
+            };
+            resultsRef.current = results;
+            velaWorkspaceRef.current?.showResults(results);
+            setResultsOpen(true);
+          } else if (run.status === 'error') {
+            console.error('Backtest error:', run.error);
+          } else {
+            // Still running, poll again
+            setTimeout(pollResults, 1000);
+          }
+        } catch (e) {
+          console.error('Poll error:', e);
+        }
       };
-      resultsRef.current = results;
-      velaWorkspaceRef.current?.showResults(results);
-      setResultsOpen(true);
+      
+      setTimeout(pollResults, 1000);
     } catch (e) { console.error('Backtest error:', e); }
     void velaWorkspaceRef.current?.replay?.play?.(0, replaySpeed);
-  }, [activeSymbolId, symbol.pip, quote.bid, quote.ask, replaySpeed, activeBars, slippage, commissionPerLot, riskSettings]);
+  }, [activeSymbolId, symbol.pip, quote.bid, quote.ask, replaySpeed, activeBars, slippage, commissionPerLot, riskSettings, authToken, apiFetch, saveAuth]);
 
   return (
     <div className="h-screen w-screen overflow-hidden flex flex-col select-none" style={{ fontFamily: 'Jost, sans-serif', fontSize: '13px', backgroundColor: theme.bg, color: theme.text }}>
@@ -251,47 +432,68 @@ export default function App() {
       {riskSettingsOpen && (
         <div className="fixed top-16 left-4 z-50 w-[360px] p-3 rounded-none" style={{ backgroundColor: theme.panel, border: `1px solid ${theme.border}`, color: theme.text }}>
           <div className="flex items-center justify-between mb-3">
-            <span className="text-xs font-bold" style={{ color: theme.accent }}>Risk Settings</span>
-            <button onClick={() => setRiskSettingsOpen(false)} className="p-1 hover:opacity-80" style={{ color: theme.muted }}>✕</button>
+            <span className="text-xs font-bold" style={{ color: theme.accent }}>{authToken ? 'Risk Settings' : 'Authentication'}</span>
+            <button onClick={() => { setRiskSettingsOpen(false); if (!authToken) setCorrelationOpen(false); }} className="p-1 hover:opacity-80" style={{ color: theme.muted }}>✕</button>
           </div>
-          <div className="space-y-3">
-            <div>
-              <label className="text-[10px] font-semibold tracking-wider uppercase block mb-1" style={{ color: theme.muted }}>Risk Mode</label>
-              <select value={riskSettings.riskPerTradeMode} onChange={e => setRiskSettings(rs => ({ ...rs, riskPerTradeMode: e.target.value as 'fixed' | 'pct' }))} className="w-full px-2 py-1 text-[11px] border outline-none" style={{ backgroundColor: theme.panelAlt, borderColor: theme.border, color: theme.text }}>
-                <option value="pct">% of Equity</option>
-                <option value="fixed">Fixed Lots</option>
-              </select>
+          {!authToken ? (
+            <div className="space-y-3">
+              <div>
+                <label className="text-[10px] font-semibold tracking-wider uppercase block mb-1" style={{ color: theme.muted }}>Username</label>
+                <input type="text" ref={usernameRef} className="w-full px-2 py-1 text-[11px] border outline-none" style={{ backgroundColor: theme.panelAlt, borderColor: theme.border, color: theme.text }} placeholder="Enter username" />
+              </div>
+              <div>
+                <label className="text-[10px] font-semibold tracking-wider uppercase block mb-1" style={{ color: theme.muted }}>Password</label>
+                <input type="password" ref={passwordRef} className="w-full px-2 py-1 text-[11px] border outline-none" style={{ backgroundColor: theme.panelAlt, borderColor: theme.border, color: theme.text }} placeholder="Enter password" />
+              </div>
+              <div className="flex gap-2">
+                <button onClick={() => handleLogin(usernameRef.current?.value || '', passwordRef.current?.value || '')} className="flex-1 px-2 py-2 text-[11px] font-bold cursor-pointer" style={{ backgroundColor: theme.accent, color: '#fff', border: 'none' }}>
+                  Login
+                </button>
+                <button onClick={() => handleRegister(usernameRef.current?.value || '', passwordRef.current?.value || '')} className="flex-1 px-2 py-2 text-[11px] font-bold cursor-pointer" style={{ backgroundColor: theme.panelAlt, color: theme.text, border: `1px solid ${theme.border}` }}>
+                  Register
+                </button>
+              </div>
             </div>
-            <div>
-              <label className="text-[10px] font-semibold tracking-wider uppercase block mb-1" style={{ color: theme.muted }}>Risk per Trade (%)</label>
-              <input type="number" step="0.1" min="0.1" max="10" value={riskSettings.riskPerTradePct} onChange={e => setRiskSettings(rs => ({ ...rs, riskPerTradePct: parseFloat(e.target.value) }))} className="w-full px-2 py-1 text-[11px] border outline-none" style={{ backgroundColor: theme.panelAlt, borderColor: theme.border, color: theme.text }} />
+          ) : (
+            <div className="space-y-3">
+              <div>
+                <label className="text-[10px] font-semibold tracking-wider uppercase block mb-1" style={{ color: theme.muted }}>Risk Mode</label>
+                <select value={riskSettings.riskPerTradeMode} onChange={e => setRiskSettings(rs => ({ ...rs, riskPerTradeMode: e.target.value as 'fixed' | 'pct' }))} className="w-full px-2 py-1 text-[11px] border outline-none" style={{ backgroundColor: theme.panelAlt, borderColor: theme.border, color: theme.text }}>
+                  <option value="pct">% of Equity</option>
+                  <option value="fixed">Fixed Lots</option>
+                </select>
+              </div>
+              <div>
+                <label className="text-[10px] font-semibold tracking-wider uppercase block mb-1" style={{ color: theme.muted }}>Risk per Trade (%)</label>
+                <input type="number" step="0.1" min="0.1" max="10" value={riskSettings.riskPerTradePct} onChange={e => setRiskSettings(rs => ({ ...rs, riskPerTradePct: parseFloat(e.target.value) }))} className="w-full px-2 py-1 text-[11px] border outline-none" style={{ backgroundColor: theme.panelAlt, borderColor: theme.border, color: theme.text }} />
+              </div>
+              <div>
+                <label className="text-[10px] font-semibold tracking-wider uppercase block mb-1" style={{ color: theme.muted }}>Starting Balance</label>
+                <input type="number" step="100" min="100" value={riskSettings.startingBalance} onChange={e => setRiskSettings(rs => ({ ...rs, startingBalance: parseFloat(e.target.value) }))} className="w-full px-2 py-1 text-[11px] border outline-none" style={{ backgroundColor: theme.panelAlt, borderColor: theme.border, color: theme.text }} />
+              </div>
+              <div>
+                <label className="text-[10px] font-semibold tracking-wider uppercase block mb-1" style={{ color: theme.muted }}>Lot Size (Fixed)</label>
+                <input type="number" step="0.01" min="0.01" max="100" value={riskSettings.lotSize} onChange={e => setRiskSettings(rs => ({ ...rs, lotSize: parseFloat(e.target.value) }))} className="w-full px-2 py-1 text-[11px] border outline-none" style={{ backgroundColor: theme.panelAlt, borderColor: theme.border, color: theme.text }} />
+              </div>
+              <div>
+                <label className="text-[10px] font-semibold tracking-wider uppercase block mb-1" style={{ color: theme.muted }}>Stop Loss (pips)</label>
+                <input type="number" step="1" min="1" max="500" value={riskSettings.stopLossPips} onChange={e => setRiskSettings(rs => ({ ...rs, stopLossPips: parseInt(e.target.value) }))} className="w-full px-2 py-1 text-[11px] border outline-none" style={{ backgroundColor: theme.panelAlt, borderColor: theme.border, color: theme.text }} />
+              </div>
+              <div>
+                <label className="text-[10px] font-semibold tracking-wider uppercase block mb-1" style={{ color: theme.muted }}>Take Profit (pips)</label>
+                <input type="number" step="1" min="1" max="1000" value={riskSettings.takeProfitPips} onChange={e => setRiskSettings(rs => ({ ...rs, takeProfitPips: parseInt(e.target.value) }))} className="w-full px-2 py-1 text-[11px] border outline-none" style={{ backgroundColor: theme.panelAlt, borderColor: theme.border, color: theme.text }} />
+              </div>
+              <div>
+                <label className="text-[10px] font-semibold tracking-wider uppercase block mb-1" style={{ color: theme.muted }}>Max Open Trades</label>
+                <input type="number" step="1" min="1" max="20" value={riskSettings.maxOpenTrades} onChange={e => setRiskSettings(rs => ({ ...rs, maxOpenTrades: parseInt(e.target.value) }))} className="w-full px-2 py-1 text-[11px] border outline-none" style={{ backgroundColor: theme.panelAlt, borderColor: theme.border, color: theme.text }} />
+              </div>
+              <div className="pt-2 border-t" style={{ borderColor: theme.border }}>
+                <button onClick={startBacktest} className="w-full px-2 py-2 text-[11px] font-bold cursor-pointer" style={{ backgroundColor: theme.accent, color: '#fff', border: 'none' }}>
+                  Run Backtest
+                </button>
+              </div>
             </div>
-            <div>
-              <label className="text-[10px] font-semibold tracking-wider uppercase block mb-1" style={{ color: theme.muted }}>Starting Balance</label>
-              <input type="number" step="100" min="100" value={riskSettings.startingBalance} onChange={e => setRiskSettings(rs => ({ ...rs, startingBalance: parseFloat(e.target.value) }))} className="w-full px-2 py-1 text-[11px] border outline-none" style={{ backgroundColor: theme.panelAlt, borderColor: theme.border, color: theme.text }} />
-            </div>
-            <div>
-              <label className="text-[10px] font-semibold tracking-wider uppercase block mb-1" style={{ color: theme.muted }}>Lot Size (Fixed)</label>
-              <input type="number" step="0.01" min="0.01" max="100" value={riskSettings.lotSize} onChange={e => setRiskSettings(rs => ({ ...rs, lotSize: parseFloat(e.target.value) }))} className="w-full px-2 py-1 text-[11px] border outline-none" style={{ backgroundColor: theme.panelAlt, borderColor: theme.border, color: theme.text }} />
-            </div>
-            <div>
-              <label className="text-[10px] font-semibold tracking-wider uppercase block mb-1" style={{ color: theme.muted }}>Stop Loss (pips)</label>
-              <input type="number" step="1" min="1" max="500" value={riskSettings.stopLossPips} onChange={e => setRiskSettings(rs => ({ ...rs, stopLossPips: parseInt(e.target.value) }))} className="w-full px-2 py-1 text-[11px] border outline-none" style={{ backgroundColor: theme.panelAlt, borderColor: theme.border, color: theme.text }} />
-            </div>
-            <div>
-              <label className="text-[10px] font-semibold tracking-wider uppercase block mb-1" style={{ color: theme.muted }}>Take Profit (pips)</label>
-              <input type="number" step="1" min="1" max="1000" value={riskSettings.takeProfitPips} onChange={e => setRiskSettings(rs => ({ ...rs, takeProfitPips: parseInt(e.target.value) }))} className="w-full px-2 py-1 text-[11px] border outline-none" style={{ backgroundColor: theme.panelAlt, borderColor: theme.border, color: theme.text }} />
-            </div>
-            <div>
-              <label className="text-[10px] font-semibold tracking-wider uppercase block mb-1" style={{ color: theme.muted }}>Max Open Trades</label>
-              <input type="number" step="1" min="1" max="20" value={riskSettings.maxOpenTrades} onChange={e => setRiskSettings(rs => ({ ...rs, maxOpenTrades: parseInt(e.target.value) }))} className="w-full px-2 py-1 text-[11px] border outline-none" style={{ backgroundColor: theme.panelAlt, borderColor: theme.border, color: theme.text }} />
-            </div>
-            <div className="pt-2 border-t" style={{ borderColor: theme.border }}>
-              <button onClick={startBacktest} className="w-full px-2 py-2 text-[11px] font-bold cursor-pointer" style={{ backgroundColor: theme.accent, color: '#fff', border: 'none' }}>
-                Run Backtest
-              </button>
-            </div>
-          </div>
+          )}
         </div>
       )}
 
@@ -334,24 +536,28 @@ export default function App() {
             </div>
             <div>
               <label className="text-[10px] font-semibold tracking-wider uppercase block mb-1" style={{ color: theme.muted }}>Rolling Window</label>
-              <input type="number" step="10" min="10" max="200" value={rollingWindow} onChange={_e => {}} className="w-full px-2 py-1 text-[11px] border outline-none" style={{ backgroundColor: theme.panelAlt, borderColor: theme.border, color: theme.text }} />
+              <input type="number" step="10" min="10" max="200" value={rollingWindow} onChange={e => setRollingWindow(parseInt(e.target.value) || 10)} className="w-full px-2 py-1 text-[11px] border outline-none" style={{ backgroundColor: theme.panelAlt, borderColor: theme.border, color: theme.text }} />
             </div>
             <div className="text-[10px]" style={{ color: theme.muted }}>
               Correlation History (last {correlationHistory.length} samples)
             </div>
             <div className="h-[120px] relative overflow-hidden" style={{ backgroundColor: theme.panelAlt, border: `1px solid ${theme.border}` }}>
-              {/* Correlation history mini chart */}
-              <canvas width={340} height={120} style={{ width: '100%', height: '100%' }}></canvas>
+              <canvas 
+                ref={correlationCanvasRef}
+                width={340} 
+                height={120} 
+                style={{ width: '100%', height: '100%' }} 
+              ></canvas>
             </div>
           </div>
-          <div className="pt-2 border-t flex gap-2" style={{ borderColor: theme.border }}>
-            <button onClick={() => {}} className="flex-1 px-2 py-2 text-[11px] font-bold cursor-pointer" style={{ backgroundColor: theme.accent, color: '#fff', border: 'none' }}>
-              Calculate Now
-            </button>
-            <button onClick={() => setCorrelationHistory([])} className="flex-1 px-2 py-2 text-[11px] font-bold cursor-pointer" style={{ backgroundColor: theme.panelAlt, color: theme.text, border: `1px solid ${theme.border}` }}>
-              Clear History
-            </button>
-          </div>
+            <div className="pt-2 border-t flex gap-2" style={{ borderColor: theme.border }}>
+              <button onClick={updateCorrelation} className="flex-1 px-2 py-2 text-[11px] font-bold cursor-pointer" style={{ backgroundColor: theme.accent, color: '#fff', border: 'none' }}>
+                Calculate Now
+              </button>
+              <button onClick={() => setCorrelationHistory([])} className="flex-1 px-2 py-2 text-[11px] font-bold cursor-pointer" style={{ backgroundColor: theme.panelAlt, color: theme.text, border: `1px solid ${theme.border}` }}>
+                Clear History
+              </button>
+            </div>
         </div>
       )}
 

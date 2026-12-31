@@ -123,6 +123,7 @@ interface LayoutPreset { id: string; name: string; cells: CellConfig[]; layout: 
 
 interface VelaWorkspaceHandle {
   getBars: () => BarData[];
+  getCellBars: (cellId: string) => BarData[] | null;
   setPriceStyle: (style: string) => void;
   setSymbol: (symbol: string) => void;
   setTimeframe: (timeframe: string) => void;
@@ -249,6 +250,7 @@ const VelaWorkspace = forwardRef<VelaWorkspaceHandle, VelaWorkspaceProps>(({
 
   useImperativeHandle(ref, () => ({
     getBars: () => barsToUse,
+    getCellBars: (cellId: string) => cellBarsRef.current.get(cellId) ?? null,
     setPriceStyle: (style: string) => {
       const ws = workspaceRef.current; if (ws) {
         const preset = getLayoutPreset(currentLayoutRef.current);
@@ -257,7 +259,7 @@ const VelaWorkspace = forwardRef<VelaWorkspaceHandle, VelaWorkspaceProps>(({
     },
     setSymbol: (sym: string) => { const ws = workspaceRef.current; if (ws) { const preset = getLayoutPreset(currentLayoutRef.current); for (const c of preset?.cells ?? []) { const cell = ws.cell(c.id); if (cell) cell.setMarket(sym); } } },
     setTimeframe: (tf: string) => { const ws = workspaceRef.current; if (ws) { const cell = ws.cell('main'); if (cell) cell.setTimeframe(tf); } },
-    setLayout: (id: string) => { currentLayoutRef.current = id; if (workspaceRef.current) { workspaceRef.current.destroy(); initWorkspace(); } },
+    setLayout: (id: string) => { currentLayoutRef.current = id; if (workspaceRef.current) { workspaceRef.current.destroy(); mountedRef.current = false; initWorkspace(); } },
     getLayout: () => currentLayoutRef.current,
     getLayoutPresets: () => LAYOUT_PRESETS,
     showResults: (results: BacktestResults | null) => { resultsRef.current = results; onResultsClickRef.current?.(results); },
@@ -350,7 +352,10 @@ const VelaWorkspace = forwardRef<VelaWorkspaceHandle, VelaWorkspaceProps>(({
       const cell = ws.cell(cellConfig.id); if (!cell) continue;
       let cellBars: BarData[] = cellConfig.timeframe === baseTimeframe ? barsToUse : resampleBars(barsToUse, baseTimeframe, cellConfig.timeframe);
       cellBarsRef.current.set(cellConfig.id, cellBars);
-      cell.chart.setData({ [cellConfig.id]: cellBars.map(b => ({ time: b.time, open: b.open, high: b.high, low: b.low, close: b.close, volume: b.volume })) });
+      const chart = cell.chart as any;
+      if (chart && typeof chart.setData === 'function') {
+        chart.setData({ [cellConfig.id]: cellBars.map(b => ({ time: b.time, open: b.open, high: b.high, low: b.low, close: b.close, volume: b.volume })) });
+      }
     }
   }, [barsToUse, baseTimeframe, symbol, isMounted, getLayoutPreset]);
 

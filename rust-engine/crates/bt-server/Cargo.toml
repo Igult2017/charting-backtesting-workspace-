@@ -12,3 +12,9 @@ bt-data = { path = "../bt-data" }
 bt-engine = { path = "../bt-engine" }
 bt-strategy = { path = "../bt-strategy" }
 bt-core = { path = "../bt-core" }
+jsonwebtoken = "9"
+bcrypt = "0.15"
+uuid = { version = "1", features = ["v4", "serde"] }
+chrono = { version = "0.4", features = ["serde"] }
+tower-http = { version = "0.5", features = ["cors", "trace"] }
+axum-extra = { version = "0.9", features = ["typed-header"] }

@@ -1,5 +1,7 @@
 //! bt-server: Axum HTTP/WebSocket API for replay sessions.
 //! Endpoints:
+//!   POST   /api/v1/auth/login
+//!   POST   /api/v1/auth/register
 //!   POST   /api/v1/sessions
 //!   GET    /api/v1/history?symbol=&from=&to=
 //!   GET    /api/v1/runs/{id}
@@ -8,25 +10,57 @@
 //!   WS     /api/v1/replay
 
 use axum::{
-    extract::{Query, State, WebSocketUpgrade},
+    extract::{Query, State, WebSocketUpgrade, FromRequestParts},
     routing::{get, post},
+    middleware,
     Json, Router,
+    http::{StatusCode, request::Parts},
+    RequestPartsExt,
 };
+use axum_extra::TypedHeader;
+use axum_extra::headers::Authorization;
+use axum_extra::headers::authorization::Bearer;
 use bt_core::Bar;
 use bt_engine::{Engine, SweepResult, run_strategy};
 use bt_strategy::EMACrossover;
+use chrono::{DateTime, Utc, Duration};
+use jsonwebtoken::{decode, encode, DecodingKey, EncodingKey, Header, Validation, TokenData};
 use serde::{Deserialize, Serialize};
 use serde_json::json;
 use std::collections::HashMap;
 use std::sync::{Arc, Mutex};
+use tower_http::cors::{CorsLayer, Any};
+use tower_http::trace::TraceLayer;
+use uuid::Uuid;
 use tokio::net::TcpListener;
 
 type Sessions = Arc<Mutex<HashMap<String, SessionState>>>;
 type Runs = Arc<Mutex<HashMap<String, RunState>>>;
+type Users = Arc<Mutex<HashMap<String, User>>>;
+type UsersMap = Arc<Mutex<HashMap<String, User>>>;
+
+const JWT_SECRET: &[u8] = b"bt-backtest-secret-change-in-production";
+const JWT_EXPIRATION_HOURS: i64 = 24;
+
+#[derive(Clone, Debug, Serialize, Deserialize)]
+pub struct User {
+    pub id: String,
+    pub username: String,
+    pub password_hash: String,
+    pub created_at: DateTime<Utc>,
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize)]
+pub struct Claims {
+    pub sub: String,
+    pub exp: i64,
+    pub iat: i64,
+}
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
 pub struct SessionState {
     pub id: String,
+    pub user_id: String,
     pub symbol: String,
     pub start_ts: i64,
     pub end_ts: i64,
@@ -75,6 +109,24 @@ struct CreateSession {
     commission_per_lot: Option<f64>,
 }
 
+#[derive(Deserialize)]
+struct LoginRequest {
+    username: String,
+    password: String,
+}
+
+#[derive(Deserialize)]
+struct RegisterRequest {
+    username: String,
+    password: String,
+}
+
+#[derive(Serialize)]
+struct AuthResponse {
+    token: String,
+    user_id: String,
+}
+
 #[derive(Serialize)]
 struct SessionCreated {
     id: String,
@@ -89,13 +141,121 @@ struct HistoryQuery {
     limit: Option<usize>,
 }
 
+#[derive(Clone)]
+pub struct AppState {
+    pub sessions: Sessions,
+    pub runs: Runs,
+    pub users: UsersMap,
+}
+
+impl AppState {
+    fn new() -> Self {
+        Self {
+            sessions: Arc::new(Mutex::new(HashMap::new())),
+            runs: Arc::new(Mutex::new(HashMap::new())),
+            users: Arc::new(Mutex::new(HashMap::new())),
+        }
+    }
+}
+
+// JWT functions
+fn create_token(user_id: &str) -> Result<String, jsonwebtoken::errors::Error> {
+    let now = Utc::now();
+    let exp = now + Duration::hours(JWT_EXPIRATION_HOURS);
+    let claims = Claims {
+        sub: user_id.to_string(),
+        exp: exp.timestamp(),
+        iat: now.timestamp(),
+    };
+    encode(&Header::default(), &claims, &EncodingKey::from_secret(JWT_SECRET))
+}
+
+fn verify_token(token: &str) -> Result<TokenData<Claims>, jsonwebtoken::errors::Error> {
+    decode::<Claims>(
+        token,
+        &DecodingKey::from_secret(JWT_SECRET),
+        &Validation::default(),
+    )
+}
+
+// Auth extractor
+struct AuthenticatedUser(String);
+
+#[axum::async_trait]
+impl FromRequestParts<AppState> for AuthenticatedUser {
+    type Rejection = (StatusCode, String);
+
+    async fn from_request_parts(parts: &mut Parts, _state: &AppState) -> Result<Self, Self::Rejection> {
+        let TypedHeader(Authorization(bearer)) = parts
+            .extract::<TypedHeader<Authorization<Bearer>>>()
+            .await
+            .map_err(|_| (StatusCode::UNAUTHORIZED, "Missing authorization header".to_string()))?;
+
+        let token_data = verify_token(bearer.token())
+            .map_err(|_| (StatusCode::UNAUTHORIZED, "Invalid token".to_string()))?;
+
+        Ok(AuthenticatedUser(token_data.claims.sub))
+    }
+}
+
+async fn register(
+    State(state): State<AppState>,
+    Json(payload): Json<RegisterRequest>,
+) -> Result<Json<AuthResponse>, (StatusCode, String)> {
+    if payload.username.is_empty() || payload.password.is_empty() {
+        return Err((StatusCode::BAD_REQUEST, "Username and password required".to_string()));
+    }
+
+    let mut users = state.users.lock().unwrap();
+    if users.values().any(|u| u.username == payload.username) {
+        return Err((StatusCode::CONFLICT, "Username already exists".to_string()));
+    }
+
+    let password_hash = bcrypt::hash(&payload.password, bcrypt::DEFAULT_COST)
+        .map_err(|_| (StatusCode::INTERNAL_SERVER_ERROR, "Failed to hash password".to_string()))?;
+
+    let user_id = Uuid::new_v4().to_string();
+    let user = User {
+        id: user_id.clone(),
+        username: payload.username.clone(),
+        password_hash,
+        created_at: Utc::now(),
+    };
+    users.insert(user_id.clone(), user);
+
+    let token = create_token(&user_id).map_err(|_| (StatusCode::INTERNAL_SERVER_ERROR, "Token creation failed".to_string()))?;
+
+    Ok(Json(AuthResponse { token, user_id }))
+}
+
+async fn login(
+    State(state): State<AppState>,
+    Json(payload): Json<LoginRequest>,
+) -> Result<Json<AuthResponse>, (StatusCode, String)> {
+    let users = state.users.lock().unwrap();
+    let user = users.values()
+        .find(|u| u.username == payload.username)
+        .ok_or((StatusCode::UNAUTHORIZED, "Invalid credentials".to_string()))?;
+
+    bcrypt::verify(&payload.password, &user.password_hash)
+        .map_err(|_| (StatusCode::INTERNAL_SERVER_ERROR, "Verification failed".to_string()))?
+        .then_some(())
+        .ok_or((StatusCode::UNAUTHORIZED, "Invalid credentials".to_string()))?;
+
+    let token = create_token(&user.id).map_err(|_| (StatusCode::INTERNAL_SERVER_ERROR, "Token creation failed".to_string()))?;
+
+    Ok(Json(AuthResponse { token, user_id: user.id.clone() }))
+}
+
 async fn create_session(
     State(state): State<AppState>,
+    AuthenticatedUser(user_id): AuthenticatedUser,
     Json(payload): Json<CreateSession>,
 ) -> Json<SessionCreated> {
     let id = format!("sess_{}", now_ms());
     let session = SessionState {
         id: id.clone(),
+        user_id,
         symbol: payload.symbol.clone(),
         start_ts: payload.start_ts,
         end_ts: payload.end_ts,
@@ -285,7 +445,6 @@ fn handle_ws_message(msg: &serde_json::Value, state: &AppState) -> Option<String
             let session_id = msg.get("session_id")?.as_str()?.to_string();
             let state_clone = state.clone();
             let session_id_clone = session_id.clone();
-            // Clone session data before spawning to avoid holding MutexGuard across await
             let session_data = {
                 let sessions = state.sessions.lock().unwrap();
                 sessions.get(&session_id).cloned()
@@ -305,7 +464,6 @@ fn handle_ws_message(msg: &serde_json::Value, state: &AppState) -> Option<String
 }
 
 async fn run_backtest_on_server(state: AppState, session_id: String, session: SessionState) -> Result<(), String> {
-    // Load bars from data directory
     let bars = load_bars_for_session(&session).await;
 
     if bars.is_empty() {
@@ -313,7 +471,6 @@ async fn run_backtest_on_server(state: AppState, session_id: String, session: Se
         return Ok(());
     }
 
-    // Create strategy from session params
     let strategy = EMACrossover::new(
         session.fast_period.unwrap_or(20),
         session.slow_period.unwrap_or(50),
@@ -331,14 +488,12 @@ async fn run_backtest_on_server(state: AppState, session_id: String, session: Se
 
     update_run_status(&state, &session_id, "running", "");
 
-    // Run the backtest using bt-engine
     let mut engine = Engine::new(session.initial_balance)
         .with_slippage(slippage)
         .with_commission(commission);
 
     run_strategy(&mut engine, &session.symbol, &strategy, &bars, bid, ask);
 
-    // Finalize open positions
     let final_close = bars.last().map(|b| b.close).unwrap_or(0.0);
     for pos in engine.positions.values().flatten().cloned().collect::<Vec<_>>() {
         let pnl = bt_core::realized_pnl(pos.entry, final_close, pos.side, pos.lots, pos.contract_size);
@@ -348,7 +503,6 @@ async fn run_backtest_on_server(state: AppState, session_id: String, session: Se
         engine.equity_tracker.record(bars.last().map_or(0, |b| b.time_ms), cur_balance + net_pnl, 0.0);
     }
 
-    // Collect results
     let trades = &engine.trades;
     let winning = trades.iter().filter(|t| t.pnl > 0.0).count();
     let total_trades = trades.len();
@@ -361,7 +515,6 @@ async fn run_backtest_on_server(state: AppState, session_id: String, session: Se
         trades.iter().map(|t| t.r_multiple).sum::<f64>() / total_trades as f64
     } else { 0.0 };
 
-    // Update run state with results
     let mut runs = state.runs.lock().unwrap();
     if let Some(run) = runs.get_mut(&session_id) {
         run.status = "done".into();
@@ -406,26 +559,34 @@ fn now_ms() -> u128 {
         .as_millis()
 }
 
-#[derive(Clone)]
-pub struct AppState {
-    pub sessions: Sessions,
-    pub runs: Runs,
-}
-
 #[tokio::main]
 async fn main() {
-    let sessions: Sessions = Arc::new(Mutex::new(HashMap::new()));
-    let runs: Runs = Arc::new(Mutex::new(HashMap::new()));
-    let state = AppState { sessions, runs };
+    let state = AppState::new();
+
+    // Add CORS
+    let cors = CorsLayer::new()
+        .allow_origin(Any)
+        .allow_methods(Any)
+        .allow_headers(Any);
 
     let app = Router::new()
+        .route("/api/v1/auth/register", post(register))
+        .route("/api/v1/auth/login", post(login))
         .route("/api/v1/sessions", post(create_session))
         .route("/api/v1/history", get(history))
         .route("/api/v1/runs/:id", get(run_report))
         .route("/api/v1/runs/:id/export", get(run_export))
         .route("/api/v1/health", get(health))
         .route("/api/v1/replay", get(replay_ws))
-        .with_state(state);
+        .layer(middleware::from_fn(|req: axum::http::Request<axum::body::Body>, next: axum::middleware::Next| async move {
+            let mut response = next.run(req).await;
+            response.headers_mut().insert("X-Content-Type-Options", "nosniff".parse().unwrap());
+            response.headers_mut().insert("X-Frame-Options", "DENY".parse().unwrap());
+            response
+        }))
+        .layer(TraceLayer::new_for_http())
+        .layer(cors)
+        .with_state(AppState::new());
 
     let listener = TcpListener::bind("0.0.0.0:3030").await.unwrap();
     println!("bt-server listening on http://0.0.0.0:3030");
