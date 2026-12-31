@@ -19,7 +19,6 @@ export interface WorkspaceState {
   magnetMode: boolean;
   slippage: number;
   commissionPerLot: number;
-  replayStartTime: { year: number; month: number; day: number; hour: number; minute: number } | null;
   replaySpeed: number;
   sidebarTab: 'watchlist' | 'objects' | 'alerts';
   rightSidebarOpen: boolean;

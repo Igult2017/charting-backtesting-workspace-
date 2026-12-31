@@ -1,6 +1,6 @@
 import { useEffect, useRef, useState, useImperativeHandle, forwardRef } from 'react';
 import { VelaWorkspace as VelaWorkspaceClass, type VelaWorkspaceOptions } from '@luxalgo/vela/workspace';
-import { DARK_THEME, LIGHT_THEME } from '@luxalgo/vela';
+import { DARK_THEME, LIGHT_THEME, registerWidgetAction } from '@luxalgo/vela';
 
 interface BarData {
   time: number;
@@ -17,7 +17,7 @@ interface VelaWorkspaceHandle {
   setSymbol: (symbol: string) => void;
   setTimeframe: (timeframe: string) => void;
   replay: {
-    play: (fromIndex?: number) => void;
+    play: (fromIndex?: number, intervalMs?: number) => Promise<void>;
     pause: () => void;
     step: () => void;
     stop: () => void;
@@ -35,6 +35,7 @@ interface VelaWorkspaceProps {
   theme?: 'dark' | 'light';
   onReady?: (workspace: any) => void;
   onReplayChange?: (playing: boolean, currentIndex: number, total: number) => void;
+  onReplayClick?: () => void;
 }
 
 const VelaWorkspace = forwardRef<VelaWorkspaceHandle, VelaWorkspaceProps>(({
@@ -46,6 +47,7 @@ const VelaWorkspace = forwardRef<VelaWorkspaceHandle, VelaWorkspaceProps>(({
   theme = 'dark',
   onReady,
   onReplayChange,
+  onReplayClick,
 }, ref) => {
   const containerRef = useRef<HTMLDivElement>(null);
   const workspaceRef = useRef<any>(null);
@@ -54,6 +56,11 @@ const VelaWorkspace = forwardRef<VelaWorkspaceHandle, VelaWorkspaceProps>(({
   const mountedRef = useRef(false);
   const replayListenersRef = useRef<{ play: any; pause: any; step: any; end: any } | null>(null);
   const barsToUse = dataSource === 'csv' ? importedBars : bars;
+  const onReplayClickRef = useRef(onReplayClick);
+
+  useEffect(() => {
+    onReplayClickRef.current = onReplayClick;
+  }, [onReplayClick]);
 
   useImperativeHandle(ref, () => ({
     getBars: () => barsToUse,
@@ -79,16 +86,15 @@ const VelaWorkspace = forwardRef<VelaWorkspaceHandle, VelaWorkspaceProps>(({
       }
     },
     replay: {
-      play: (fromIndex?: number) => {
+      play: async (fromIndex?: number, intervalMs?: number) => {
         const ws = workspaceRef.current;
-        if (ws) {
-          const cell = ws.cell('main');
-          if (cell) {
-            const activeBars = barsToUse;
-            const idx = fromIndex ?? 0;
-            cell.chart.replay.start({ from: activeBars[idx]?.time });
-          }
-        }
+        if (!ws) return;
+        const cell = ws.cell('main');
+        if (!cell) return;
+        const activeBars = barsToUse;
+        const idx = fromIndex ?? 0;
+        await cell.chart.replay.start({ from: activeBars[idx]?.time });
+        if (intervalMs != null) cell.chart.replay.play(intervalMs);
       },
       pause: () => {
         const ws = workspaceRef.current;
@@ -125,21 +131,10 @@ const VelaWorkspace = forwardRef<VelaWorkspaceHandle, VelaWorkspaceProps>(({
 
   // Only run once on mount
   useEffect(() => {
-    console.log('[VelaWorkspace] useEffect triggered', { 
-      mountedRef: mountedRef.current, 
-      containerRef: !!containerRef.current, 
-      barsLength: barsToUse.length 
-    });
-    
     if (mountedRef.current || !containerRef.current) {
-      console.log('[VelaWorkspace] Early return', { 
-        mountedRef: mountedRef.current, 
-        containerRef: !!containerRef.current 
-      });
       return;
     }
     if (barsToUse.length === 0) {
-      console.log('[VelaWorkspace] No bars to use');
       return;
     }
 
@@ -147,11 +142,15 @@ const VelaWorkspace = forwardRef<VelaWorkspaceHandle, VelaWorkspaceProps>(({
 
     let ws: any = null;
     let cleanupDone = false;
+    let unregisterReplayAction: (() => void) | null = null;
 
     const cleanup = () => {
       if (cleanupDone) return;
       cleanupDone = true;
-      
+
+      unregisterReplayAction?.();
+      unregisterReplayAction = null;
+
       // Remove replay event listeners - try multiple possible method names
       if (replayListenersRef.current && ws) {
         const cell = ws.cell('main');
@@ -176,13 +175,12 @@ const VelaWorkspace = forwardRef<VelaWorkspaceHandle, VelaWorkspaceProps>(({
       if (ws) {
         ws.destroy();
         workspaceRef.current = null;
+        mountedRef.current = false;
         setIsMounted(false);
       }
     };
 
     try {
-      console.log('[VelaWorkspace] Creating VelaWorkspace with options');
-      
       const options: VelaWorkspaceOptions = {
         layout: '4',
         theme: theme === 'dark' ? DARK_THEME : LIGHT_THEME,
@@ -242,29 +240,22 @@ const VelaWorkspace = forwardRef<VelaWorkspaceHandle, VelaWorkspaceProps>(({
         },
       };
 
+      unregisterReplayAction = registerWidgetAction({
+        id: 'backtest-replay',
+        target: 'topbar',
+        label: 'Replay',
+        icon: 'replay',
+        align: 'left',
+        order: 200,
+        run: () => onReplayClickRef.current?.(),
+      });
+
       ws = new VelaWorkspaceClass(containerRef.current!, options);
-      console.log('[VelaWorkspace] VelaWorkspace created successfully');
       workspaceRef.current = ws;
       setIsMounted(true);
-      console.log('[VelaWorkspace] setIsMounted(true) called, isMounted now:', true);
-
-      // Check container dimensions after mount
-      setTimeout(() => {
-        const container = containerRef.current;
-        if (container) {
-          console.log('[VelaWorkspace] Container dimensions:', container.clientWidth, container.clientHeight);
-          console.log('[VelaWorkspace] Container children:', container.children.length);
-          const canvas = container.querySelector('canvas');
-          console.log('[VelaWorkspace] Canvas found:', !!canvas);
-          if (canvas) {
-            console.log('[VelaWorkspace] Canvas dimensions:', canvas.width, canvas.height);
-          }
-        }
-      }, 100);
 
       // Listen to replay state changes - store listeners for cleanup
       const cell = ws.cell('main');
-      console.log('[VelaWorkspace] Main cell:', cell);
       if (cell) {
         const playHandler = () => {
           onReplayChange?.(true, cell.chart.replay.state?.currentIndex ?? 0, barsToUse.length);
@@ -292,19 +283,14 @@ const VelaWorkspace = forwardRef<VelaWorkspaceHandle, VelaWorkspaceProps>(({
       });
 
       onReady?.(ws);
-      console.log('[VelaWorkspace] onReady called');
     } catch (error) {
       console.error('VelaWorkspace initialization failed:', error);
       setError(error instanceof Error ? error.message : 'Unknown error');
       setIsMounted(false);
-      console.log('[VelaWorkspace] Error caught, setIsMounted(false)');
     }
 
     return cleanup;
   }, []); // Empty deps - only run once
-
-  // Debug render
-  console.log('[VelaWorkspace] Render', { isMounted, error, hasContainer: !!containerRef.current });
 
   return (
     <div

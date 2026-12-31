@@ -2,15 +2,9 @@ import { useState, useEffect, useRef, useCallback, useMemo } from 'react';
 import { VelaWorkspace, type VelaWorkspaceHandle } from './components/VelaWorkspace';
 import EquityCurve from './components/EquityCurve';
 import { BacktestResult, runBacktest } from './lib/backtest';
-import { validateDataset, makeSyntheticBar, CanonicalBar } from './lib/dataQuality';
-import { parseTicksCsv, parseTicksJson, syntheticTicks } from './lib/orderflow/ticks';
-import type { OrderFlowTick } from './lib/orderflow/types';
-import { findSymbolOrDefault } from './data/symbols';
 import {
   importBars,
   exportBars,
-  importTicks,
-  exportTicks,
   importResult,
   exportResult,
   importWorkspace,
@@ -94,8 +88,6 @@ export default function App() {
   const [activeIndicators, setActiveIndicators] = useState<string[]>([]);
 
   // Replay / backtest state
-  const [replayStartTime, setReplayStartTime] = useState<{ year: number; month: number; day: number; hour: number; minute: number } | null>(null);
-  const [isReplaying, setIsReplaying] = useState(false);
   const [replaySpeed, setReplaySpeed] = useState(500);
   const [slippage, setSlippage] = useState(0.0001);
   const [commissionPerLot, setCommissionPerLot] = useState(0.0);
@@ -103,22 +95,9 @@ export default function App() {
   // Data source state
   const [importedBars, setImportedBars] = useState<Candle[] | null>(null);
   const [dataSource, setDataSource] = useState<'synthetic' | 'csv'>('synthetic');
-  const [csvError, setCsvError] = useState<string | null>(null);
-  const [ticks, setTicks] = useState<OrderFlowTick[]>([]);
-  const [tickError, setTickError] = useState<string | null>(null);
-  const [replayProgress, setReplayProgress] = useState({ current: 0, total: 0 });
   const [isIdbAvailable, setIsIdbAvailable] = useState<boolean>(false);
 
-  const fileInputRef = useRef<HTMLInputElement>(null);
-  const tickFileInputRef = useRef<HTMLInputElement>(null);
   const velaWorkspaceRef = useRef<VelaWorkspaceHandle>(null);
-
-  // Compute start epoch from date picker
-  const startEpochMs = useMemo(() => {
-    if (!replayStartTime) return null;
-    const { year, month, day, hour, minute } = replayStartTime;
-    return Date.UTC(year, month - 1, day, hour, minute, 0, 0);
-  }, [replayStartTime]);
 
   // Use imported bars when dataSource is 'csv', otherwise chart-generated bars, fallback to synthetic
   const activeBars = useMemo(() => {
@@ -135,7 +114,7 @@ export default function App() {
     const chartBars = velaWorkspaceRef.current?.getBars?.();
     if (chartBars && chartBars.length > 0) return chartBars;
     return generateSyntheticBars(activeSymbolId, activeTfId, 500);
-  }, [velaWorkspaceRef, dataSource, importedBars, activeSymbolId, activeTfId, startEpochMs]);
+  }, [velaWorkspaceRef, dataSource, importedBars, activeSymbolId, activeTfId]);
 
   useEffect(() => {
     async function initPersistence() {
@@ -144,10 +123,9 @@ export default function App() {
       if (!available) return;
 
       try {
-        const [savedWs, importedBars, ticks, result] = await Promise.all([
+        const [savedWs, importedBars, result] = await Promise.all([
           importWorkspace(),
           importBars(),
-          importTicks(),
           importResult(),
         ]);
 
@@ -160,7 +138,6 @@ export default function App() {
           setMagnetMode(savedWs.magnetMode);
           setSlippage(savedWs.slippage);
           setCommissionPerLot(savedWs.commissionPerLot);
-          setReplayStartTime(savedWs.replayStartTime);
           setReplaySpeed(savedWs.replaySpeed);
           setSidebarTab(savedWs.sidebarTab);
           setRightSidebarOpen(savedWs.rightSidebarOpen);
@@ -171,7 +148,6 @@ export default function App() {
           setImportedBars(importedBars);
           setDataSource('csv');
         }
-        if (ticks) setTicks(ticks);
         if (result) setBacktestResult(result);
       } catch (e) {
         console.warn('Failed to load persisted state:', e);
@@ -194,7 +170,6 @@ export default function App() {
           magnetMode,
           slippage,
           commissionPerLot,
-          replayStartTime,
           replaySpeed,
           sidebarTab,
           rightSidebarOpen,
@@ -206,7 +181,7 @@ export default function App() {
       }
     }
     persist();
-  }, [themeMode, activeSymbolId, activeTfId, chartStyle, activeIndicators, magnetMode, slippage, commissionPerLot, replayStartTime, replaySpeed, sidebarTab, rightSidebarOpen, bottomPaneOpen, bottomTab, isIdbAvailable]);
+  }, [themeMode, activeSymbolId, activeTfId, chartStyle, activeIndicators, magnetMode, slippage, commissionPerLot, replaySpeed, sidebarTab, rightSidebarOpen, bottomPaneOpen, bottomTab, isIdbAvailable]);
 
   // Persist imported bars
   useEffect(() => {
@@ -220,19 +195,6 @@ export default function App() {
     }
     persist();
   }, [importedBars, isIdbAvailable]);
-
-  // Persist ticks
-  useEffect(() => {
-    async function persist() {
-      if (!isIdbAvailable || ticks.length === 0) return;
-      try {
-        await exportTicks(ticks);
-      } catch (e) {
-        console.warn('Failed to persist ticks:', e);
-      }
-    }
-    persist();
-  }, [ticks, isIdbAvailable]);
 
   // Persist backtest result
   useEffect(() => {
@@ -254,118 +216,7 @@ export default function App() {
     ? { bg: '#0b0e14', panel: '#11151f', panelAlt: '#151b28', border: '#1f2633', text: '#e2e8f0', muted: '#94a3b8', accent: '#2962ff', bull: '#089981', bear: '#f23645' }
     : { bg: '#ffffff', panel: '#f8fafc', panelAlt: '#f1f5f9', border: '#e2e8f0', text: '#0f172a', muted: '#64748b', accent: '#2962ff', bull: '#089981', bear: '#f23645' };
 
-  const handleCsvImport = useCallback((event: React.ChangeEvent<HTMLInputElement>) => {
-    const file = event.target.files?.[0];
-    if (!file) return;
-
-    const reader = new FileReader();
-    reader.onload = (e) => {
-      const text = e.target?.result;
-      if (typeof text !== 'string') return;
-
-      const lines = text.split('\n');
-      if (lines.length < 2) {
-        setCsvError('CSV file is empty or missing header');
-        return;
-      }
-
-      const header = lines[0].split(',').map(h => h.trim().toLowerCase());
-      const timeIdx = header.indexOf('time_ms');
-      const openIdx = header.indexOf('open');
-      const highIdx = header.indexOf('high');
-      const lowIdx = header.indexOf('low');
-      const closeIdx = header.indexOf('close');
-      const volIdx = header.indexOf('volume');
-
-      if (timeIdx < 0 || openIdx < 0 || highIdx < 0 || lowIdx < 0 || closeIdx < 0 || volIdx < 0) {
-        setCsvError('CSV must have columns: time_ms,open,high,low,close,volume');
-        return;
-      }
-
-      const parsedBars: Candle[] = [];
-      for (let i = 1; i < lines.length; i++) {
-        const line = lines[i].trim();
-        if (!line) continue;
-        const parts = line.split(',');
-        if (parts.length < 6) continue;
-        try {
-          parsedBars.push({
-            time: parseInt(parts[timeIdx]),
-            open: parseFloat(parts[openIdx]),
-            high: parseFloat(parts[highIdx]),
-            low: parseFloat(parts[lowIdx]),
-            close: parseFloat(parts[closeIdx]),
-            volume: parseFloat(parts[volIdx]),
-          });
-        } catch {
-          // Skip malformed lines
-        }
-      }
-
-      if (parsedBars.length === 0) {
-        setCsvError('No valid bars found in CSV');
-        return;
-      }
-
-      parsedBars.sort((a, b) => a.time - b.time);
-
-      const canonicalBars: CanonicalBar[] = parsedBars.map(b => makeSyntheticBar({
-        time_ms: b.time,
-        open: b.open,
-        high: b.high,
-        low: b.low,
-        close: b.close,
-        volume: b.volume,
-      }, activeSymbolId, 'fx', 'FX', b.time));
-      validateDataset(canonicalBars, 'fx', activeTfId);
-
-      setImportedBars(parsedBars);
-      setDataSource('csv');
-      setBacktestResult(null);
-    };
-    reader.readAsText(file);
-  }, [activeSymbolId, activeTfId]);
-
-  const loadDemoTicks = useCallback(() => {
-    const demoSymbol = findSymbolOrDefault(activeSymbolId);
-    setTicks(syntheticTicks(demoSymbol, { count: 1200, seed: 12345 }));
-    setTickError(null);
-  }, [activeSymbolId]);
-
-  const handleOrderFlowImport = useCallback((file: File) => {
-    const reader = new FileReader();
-    reader.onload = (e) => {
-      const text = e.target?.result;
-      if (typeof text !== 'string') return;
-
-      try {
-        const isJson = /\.json$/i.test(file.name);
-        const result = isJson
-          ? parseTicksJson(JSON.parse(text), activeSymbolId)
-          : parseTicksCsv(text, activeSymbolId);
-        setTicks(result.ticks);
-        const messages = [...result.errors, ...result.warnings];
-        setTickError(messages.length > 0 ? messages.slice(0, 4).join(' | ') : null);
-      } catch {
-        setTickError('Order-flow file is not valid CSV or JSON');
-      }
-    };
-    reader.onerror = () => setTickError('Could not read order-flow file');
-    reader.readAsText(file);
-  }, [activeSymbolId]);
-
-  const handleTickFile = useCallback((event: React.ChangeEvent<HTMLInputElement>) => {
-    const file = event.target.files?.[0];
-    if (file) handleOrderFlowImport(file);
-    event.target.value = '';
-  }, [handleOrderFlowImport]);
-
-  const setCurrentReplayBar = useCallback((idx: number) => {
-    setReplayProgress({ current: idx, total: activeBars.length });
-  }, [activeBars.length]);
-
   const startReplay = useCallback(() => {
-    if (!startEpochMs) return;
     const currentBars = activeBars;
     if (currentBars.length === 0) return;
 
@@ -394,34 +245,11 @@ export default function App() {
       console.error('Backtest error:', e);
     }
 
-    setReplayProgress({ current: 0, total: currentBars.length });
-    setCurrentReplayBar(0);
-    setIsReplaying(true);
-    velaWorkspaceRef.current?.replay?.play?.(0);
-  }, [startEpochMs, activeSymbolId, activeTfId, symbol.pip, quote.bid, quote.ask, replaySpeed, activeBars, slippage, commissionPerLot, setCurrentReplayBar]);
-
-  const stopReplay = useCallback(() => {
-    setIsReplaying(false);
-    setReplayProgress({ current: 0, total: 0 });
-    velaWorkspaceRef.current?.replay?.stop?.();
-  }, []);
-
-  const pauseReplay = useCallback(() => {
-    setIsReplaying(false);
-    velaWorkspaceRef.current?.replay?.pause?.();
-  }, []);
-
-  const stepReplay = useCallback(() => {
-    velaWorkspaceRef.current?.replay?.step?.();
-  }, []);
-
-  const handleReplayChange = useCallback((playing: boolean, currentIndex: number, total: number) => {
-    setIsReplaying(playing);
-    setReplayProgress({ current: currentIndex, total });
-  }, []);
+    void velaWorkspaceRef.current?.replay?.play?.(0, replaySpeed);
+  }, [activeSymbolId, activeTfId, symbol.pip, quote.bid, quote.ask, replaySpeed, activeBars, slippage, commissionPerLot]);
 
   return (
-    <div className="h-screen w-screen overflow-hidden flex flex-col select-none" style={{ fontFamily: 'system-ui, sans-serif', fontSize: '13px', backgroundColor: theme.bg, color: theme.text }}>
+    <div className="h-screen w-screen overflow-hidden flex flex-col select-none" style={{ fontFamily: 'Jost, sans-serif', fontSize: '13px', backgroundColor: theme.bg, color: theme.text }}>
       <style>{`
         * { box-sizing: border-box; border-radius: 0px !important; box-shadow: none !important; }
         ::-webkit-scrollbar { width: 5px; height: 5px; }
@@ -431,165 +259,25 @@ export default function App() {
       `}</style>
 
       {/* Vela Workspace - native UI with native topbar, sidebar, drawing toolbar, bottombar */}
-      <VelaWorkspace
-        ref={velaWorkspaceRef}
-        bars={activeBars}
-        importedBars={dataSource === 'csv' ? (importedBars ?? []).map(b => ({
-          time: b.time,
-          open: b.open,
-          high: b.high,
-          low: b.low,
-          close: b.close,
-          volume: b.volume,
-        })) : []}
-        dataSource={dataSource}
-        symbol={activeSymbolId}
-        timeframe={activeTfId}
-        theme={themeMode}
-        onReplayChange={handleReplayChange}
-        onReady={(ws) => { if (velaWorkspaceRef.current) velaWorkspaceRef.current._workspace = ws; }}
-      />
-
-      {/* Custom floating panel for controls not in Vela native UI */}
-      <div className="fixed top-16 right-4 z-50 w-[280px] p-3 rounded-none" style={{ backgroundColor: theme.panel, border: `1px solid ${theme.border}`, color: theme.text }}>
-        <div className="flex items-center justify-between mb-2">
-          <span className="text-xs font-bold" style={{ color: theme.accent }}>Controls</span>
-        </div>
-        
-        {/* Date picker for replay start */}
-        <div className="mb-3">
-          <span className="text-[10px] font-semibold tracking-wider uppercase block mb-1" style={{ color: theme.muted }}>Replay Start</span>
-          <div className="flex items-center gap-1">
-            <select value={replayStartTime?.year ?? new Date().getUTCFullYear()} onChange={e => setReplayStartTime(prev => prev ? { ...prev, year: parseInt(e.target.value) } : { year: parseInt(e.target.value), month: 1, day: 1, hour: 0, minute: 0 })} className="w-[55px] px-1 py-1 text-[10px] border outline-none" style={{ backgroundColor: theme.panelAlt, borderColor: theme.border, color: theme.text }}>
-              {Array.from({ length: 10 }, (_, i) => new Date().getUTCFullYear() - i).map(y => <option key={y} value={y}>{y}</option>)}
-            </select>
-            <span style={{ color: theme.muted }}>-</span>
-            <select value={replayStartTime?.month ?? 1} onChange={e => setReplayStartTime(prev => prev ? { ...prev, month: parseInt(e.target.value) } : { year: new Date().getUTCFullYear(), month: parseInt(e.target.value), day: 1, hour: 0, minute: 0 })} className="w-[35px] px-1 py-1 text-[10px] border outline-none" style={{ backgroundColor: theme.panelAlt, borderColor: theme.border, color: theme.text }}>
-              {[1,2,3,4,5,6,7,8,9,10,11,12].map(m => <option key={m} value={m}>{m}</option>)}
-            </select>
-            <span style={{ color: theme.muted }}>-</span>
-            <select value={replayStartTime?.day ?? 1} onChange={e => setReplayStartTime(prev => prev ? { ...prev, day: parseInt(e.target.value) } : { year: new Date().getUTCFullYear(), month: 1, day: parseInt(e.target.value), hour: 0, minute: 0 })} className="w-[35px] px-1 py-1 text-[10px] border outline-none" style={{ backgroundColor: theme.panelAlt, borderColor: theme.border, color: theme.text }}>
-              {Array.from({ length: 31 }, (_, i) => i + 1).map(d => <option key={d} value={d}>{d}</option>)}
-            </select>
-            <span style={{ color: theme.muted }}>T</span>
-            <select value={replayStartTime?.hour ?? 0} onChange={e => setReplayStartTime(prev => prev ? { ...prev, hour: parseInt(e.target.value) } : { year: new Date().getUTCFullYear(), month: 1, day: 1, hour: parseInt(e.target.value), minute: 0 })} className="w-[35px] px-1 py-1 text-[10px] border outline-none" style={{ backgroundColor: theme.panelAlt, borderColor: theme.border, color: theme.text }}>
-              {Array.from({ length: 24 }, (_, i) => i).map(h => <option key={h} value={h}>{h}</option>)}
-            </select>
-            <span style={{ color: theme.muted }}>:</span>
-            <select value={replayStartTime?.minute ?? 0} onChange={e => setReplayStartTime(prev => prev ? { ...prev, minute: parseInt(e.target.value) } : { year: new Date().getUTCFullYear(), month: 1, day: 1, hour: 0, minute: parseInt(e.target.value) })} className="w-[35px] px-1 py-1 text-[10px] border outline-none" style={{ backgroundColor: theme.panelAlt, borderColor: theme.border, color: theme.text }}>
-              {Array.from({ length: 60 }, (_, i) => i).map(m => <option key={m} value={m}>{m}</option>)}
-            </select>
-          </div>
-        </div>
-
-        {/* Replay controls */}
-        <div className="flex items-center gap-1 mb-3">
-          {!isReplaying
-            ? <button onClick={startReplay} className="px-2 h-[26px] text-[11px] font-bold cursor-pointer flex-1" style={{ backgroundColor: theme.accent, color: '#fff' }}>
-                ▶ Play Backtest
-              </button>
-            : <div className="flex items-center gap-1 w-full">
-                <button onClick={pauseReplay} className="px-1.5 h-[26px] text-[11px] font-semibold cursor-pointer flex-1" style={{ color: theme.text, backgroundColor: theme.panelAlt, border: `1px solid ${theme.border}` }}>
-                  ⏸
-                </button>
-                <button onClick={stepReplay} className="px-1.5 h-[26px] text-[11px] font-semibold cursor-pointer flex-1" style={{ color: theme.text, backgroundColor: theme.panelAlt, border: `1px solid ${theme.border}` }}>
-                  ▸
-                </button>
-                <button onClick={stopReplay} className="px-1.5 h-[26px] text-[11px] font-bold cursor-pointer flex-1" style={{ color: theme.bear, backgroundColor: theme.panelAlt, border: `1px solid ${theme.border}` }}>
-                  ⏹
-                </button>
-              </div>}
-          {isReplaying && (
-            <span className="text-[10px] font-semibold ml-1" style={{ color: theme.muted }}>
-              {replayProgress.current} / {replayProgress.total}
-            </span>
-          )}
-        </div>
-
-        {/* Replay speed */}
-        <div className="mb-3">
-          <span className="text-[10px] font-semibold tracking-wider uppercase block mb-1" style={{ color: theme.muted }}>Speed</span>
-          <select value={replaySpeed} onChange={e => setReplaySpeed(parseInt(e.target.value))} className="w-full px-1 py-1 text-[10px] border outline-none" style={{ backgroundColor: theme.panelAlt, borderColor: theme.border, color: theme.text }}>
-            <option value={1000}>1s</option>
-            <option value={500}>500ms</option>
-            <option value={250}>250ms</option>
-            <option value={100}>100ms</option>
-          </select>
-        </div>
-
-        {/* Cost controls */}
-        <div className="grid grid-cols-2 gap-2 mb-3">
-          <div>
-            <span className="text-[10px] font-semibold tracking-wider uppercase block mb-1" style={{ color: theme.muted }}>Slippage</span>
-            <select value={slippage} onChange={e => setSlippage(parseFloat(e.target.value))} className="w-full px-1 py-1 text-[10px] border outline-none" style={{ backgroundColor: theme.panelAlt, borderColor: theme.border, color: theme.text }}>
-              <option value={0}>0</option>
-              <option value={0.0001}>0.1 pip</option>
-              <option value={0.0002}>0.2 pip</option>
-              <option value={0.0005}>0.5 pip</option>
-              <option value={0.001}>1 pip</option>
-            </select>
-          </div>
-          <div>
-            <span className="text-[10px] font-semibold tracking-wider uppercase block mb-1" style={{ color: theme.muted }}>Comm</span>
-            <select value={commissionPerLot} onChange={e => setCommissionPerLot(parseFloat(e.target.value))} className="w-full px-1 py-1 text-[10px] border outline-none" style={{ backgroundColor: theme.panelAlt, borderColor: theme.border, color: theme.text }}>
-              <option value={0}>0</option>
-              <option value={3.5}>$3.5/lot</option>
-              <option value={7}>$7/lot</option>
-            </select>
-          </div>
-        </div>
-
-        {/* Data source */}
-        <div className="mb-3">
-          <span className="text-[10px] font-semibold tracking-wider uppercase block mb-1" style={{ color: theme.muted }}>Data</span>
-          <div className="flex items-center gap-1">
-            <button
-              onClick={() => fileInputRef.current?.click()}
-              className="px-2 h-[26px] text-[11px] font-medium cursor-pointer border flex-1" style={{ borderColor: theme.border, color: theme.text, backgroundColor: theme.panelAlt }}
-              title="Import CSV"
-            >
-              Import CSV
-            </button>
-            <input
-              ref={fileInputRef}
-              type="file"
-              accept=".csv"
-              onChange={handleCsvImport}
-              className="hidden"
-            />
-            <span className="text-[10px]" style={{ color: dataSource === 'csv' ? theme.bull : theme.muted }}>
-              {dataSource === 'csv' ? 'CSV' : 'SYNTH'}
-            </span>
-            {csvError && (
-              <span className="text-[10px] text-red-400 ml-1" title={csvError}>
-                ⚠
-              </span>
-            )}
-          </div>
-          <div className="flex items-center gap-1 mt-1">
-            <button onClick={loadDemoTicks} className="px-2 h-[26px] text-[11px] font-medium cursor-pointer border flex-1" style={{ borderColor: theme.border, color: theme.text, backgroundColor: theme.panelAlt }} title="Load synthetic ticks for the active symbol">
-              Demo Ticks
-            </button>
-            <button onClick={() => tickFileInputRef.current?.click()} className="px-2 h-[26px] text-[11px] font-medium cursor-pointer border flex-1" style={{ borderColor: theme.border, color: theme.text, backgroundColor: theme.panelAlt }} title="Import tick CSV or JSON">
-              Import Ticks
-            </button>
-            <input
-              ref={tickFileInputRef}
-              type="file"
-              accept=".csv,.json"
-              onChange={handleTickFile}
-              className="hidden"
-            />
-          </div>
-          <span className="text-[10px]" style={{ color: ticks.length > 0 ? theme.text : theme.muted }}>
-            {ticks.length > 0 ? `${ticks.length} ticks` : 'NO TICKS'}
-          </span>
-          {tickError && (
-            <span className="text-[10px] text-red-400 ml-1" title={tickError}>
-              ⚠
-            </span>
-          )}
-        </div>
+      <div className="flex-1 min-h-0 relative">
+        <VelaWorkspace
+          ref={velaWorkspaceRef}
+          bars={activeBars}
+          importedBars={dataSource === 'csv' ? (importedBars ?? []).map(b => ({
+            time: b.time,
+            open: b.open,
+            high: b.high,
+            low: b.low,
+            close: b.close,
+            volume: b.volume,
+          })) : []}
+          dataSource={dataSource}
+          symbol={activeSymbolId}
+          timeframe={activeTfId}
+          theme={themeMode}
+          onReplayClick={startReplay}
+          onReady={(ws) => { if (velaWorkspaceRef.current) velaWorkspaceRef.current._workspace = ws; }}
+        />
       </div>
 
       {/* Custom floating backtest results panel */}
