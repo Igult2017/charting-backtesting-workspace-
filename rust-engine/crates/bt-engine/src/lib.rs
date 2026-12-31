@@ -5,6 +5,7 @@
 
 use bt_core::{Bar, EquityTracker, Position, Side};
 use bt_strategy::Strategy;
+use serde::{Deserialize, Serialize};
 use std::collections::HashMap;
 use rayon::prelude::*;
 
@@ -337,7 +338,7 @@ fn compute_ema(bars: &[Bar], period: usize) -> Vec<Option<f64>> {
 }
 
 /// Full backtest result for a single parameter set.
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct SweepResult {
     pub tag: String,
     pub equity: f64,

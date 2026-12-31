@@ -9,3 +9,6 @@ tokio = { version = "1", features = ["full"] }
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
 bt-data = { path = "../bt-data" }
+bt-engine = { path = "../bt-engine" }
+bt-strategy = { path = "../bt-strategy" }
+bt-core = { path = "../bt-core" }

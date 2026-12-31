@@ -122,6 +122,7 @@ dependencies = [
  "bt-core",
  "bt-strategy",
  "rayon",
+ "serde",
 ]
 
 [[package]]
@@ -129,7 +130,10 @@ name = "bt-server"
 version = "0.1.0"
 dependencies = [
  "axum",
+ "bt-core",
  "bt-data",
+ "bt-engine",
+ "bt-strategy",
  "serde",
  "serde_json",
  "tokio",

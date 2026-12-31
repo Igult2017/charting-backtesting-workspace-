@@ -7,6 +7,7 @@ edition = "2021"
 bt-core = { path = "../bt-core" }
 bt-strategy = { path = "../bt-strategy" }
 rayon = "1"
+serde = { version = "1", features = ["derive"] }
 
 [[bin]]
 name = "bt-bench"

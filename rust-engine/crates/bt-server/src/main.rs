@@ -12,6 +12,9 @@ use axum::{
     routing::{get, post},
     Json, Router,
 };
+use bt_core::Bar;
+use bt_engine::{Engine, SweepResult, run_strategy};
+use bt_strategy::EMACrossover;
 use serde::{Deserialize, Serialize};
 use serde_json::json;
 use std::collections::HashMap;
@@ -28,6 +31,14 @@ pub struct SessionState {
     pub start_ts: i64,
     pub end_ts: i64,
     pub status: String, // created | running | done | error
+    pub initial_balance: f64,
+    pub fast_period: Option<usize>,
+    pub slow_period: Option<usize>,
+    pub lots: Option<f64>,
+    pub stop_loss_pips: Option<f64>,
+    pub take_profit_pips: Option<f64>,
+    pub slippage: Option<f64>,
+    pub commission_per_lot: Option<f64>,
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
@@ -46,6 +57,7 @@ pub struct RunState {
     pub win_rate: f64,
     pub profit_factor: f64,
     pub expectancy_r: f64,
+    pub sweep_results: Vec<SweepResult>,
 }
 
 #[derive(Deserialize)]
@@ -82,14 +94,22 @@ async fn create_session(
     Json(payload): Json<CreateSession>,
 ) -> Json<SessionCreated> {
     let id = format!("sess_{}", now_ms());
-    let state_ = SessionState {
+    let session = SessionState {
         id: id.clone(),
         symbol: payload.symbol.clone(),
         start_ts: payload.start_ts,
         end_ts: payload.end_ts,
         status: "created".into(),
+        initial_balance: payload.initial_balance,
+        fast_period: payload.fast_period,
+        slow_period: payload.slow_period,
+        lots: payload.lots,
+        stop_loss_pips: payload.stop_loss_pips,
+        take_profit_pips: payload.take_profit_pips,
+        slippage: payload.slippage,
+        commission_per_lot: payload.commission_per_lot,
     };
-    state.sessions.lock().unwrap().insert(id.clone(), state_);
+    state.sessions.lock().unwrap().insert(id.clone(), session);
 
     let run = RunState {
         id: id.clone(),
@@ -106,6 +126,7 @@ async fn create_session(
         win_rate: 0.0,
         profit_factor: 0.0,
         expectancy_r: 0.0,
+        sweep_results: Vec::new(),
     };
     state.runs.lock().unwrap().insert(id.clone(), run);
 
@@ -161,6 +182,7 @@ async fn run_report(
             "profit_factor": r.profit_factor,
             "expectancy_r": r.expectancy_r,
             "progress": if r.total_bars > 0 { r.current_bar_idx as f64 / r.total_bars as f64 } else { 0.0 },
+            "sweep_results": r.sweep_results,
         })),
         None => Json(json!({"error": "run not found"})),
     }
@@ -259,7 +281,120 @@ fn handle_ws_message(msg: &serde_json::Value, state: &AppState) -> Option<String
             let qty = msg.get("qty")?.as_f64()?;
             Some(json!({"type":"order_ack","session_id":session_id,"side":side,"qty":qty}).to_string())
         }
+        "run_backtest" => {
+            let session_id = msg.get("session_id")?.as_str()?.to_string();
+            let state_clone = state.clone();
+            let session_id_clone = session_id.clone();
+            // Clone session data before spawning to avoid holding MutexGuard across await
+            let session_data = {
+                let sessions = state.sessions.lock().unwrap();
+                sessions.get(&session_id).cloned()
+            };
+            if session_data.is_none() {
+                return Some(json!({"type":"error","session_id":session_id,"message":"session not found"}).to_string());
+            }
+            tokio::spawn(async move {
+                if let Err(e) = run_backtest_on_server(state_clone, session_id_clone, session_data.unwrap()).await {
+                    let _ = e;
+                }
+            });
+            Some(json!({"type":"backtest_started","session_id":session_id}).to_string())
+        }
         _ => None,
+    }
+}
+
+async fn run_backtest_on_server(state: AppState, session_id: String, session: SessionState) -> Result<(), String> {
+    // Load bars from data directory
+    let bars = load_bars_for_session(&session).await;
+
+    if bars.is_empty() {
+        update_run_status(&state, &session_id, "error", "No bars loaded");
+        return Ok(());
+    }
+
+    // Create strategy from session params
+    let strategy = EMACrossover::new(
+        session.fast_period.unwrap_or(20),
+        session.slow_period.unwrap_or(50),
+        session.lots.unwrap_or(1.0),
+        0.0001,
+    ).with_stops(
+        session.stop_loss_pips.unwrap_or(0.0),
+        session.take_profit_pips.unwrap_or(0.0),
+    );
+
+    let slippage = session.slippage.unwrap_or(0.0);
+    let commission = session.commission_per_lot.unwrap_or(0.0);
+    let bid = bars[0].close;
+    let ask = bars[0].close + 0.0001;
+
+    update_run_status(&state, &session_id, "running", "");
+
+    // Run the backtest using bt-engine
+    let mut engine = Engine::new(session.initial_balance)
+        .with_slippage(slippage)
+        .with_commission(commission);
+
+    run_strategy(&mut engine, &session.symbol, &strategy, &bars, bid, ask);
+
+    // Finalize open positions
+    let final_close = bars.last().map(|b| b.close).unwrap_or(0.0);
+    for pos in engine.positions.values().flatten().cloned().collect::<Vec<_>>() {
+        let pnl = bt_core::realized_pnl(pos.entry, final_close, pos.side, pos.lots, pos.contract_size);
+        let commission_fee = pos.lots * engine.commission_per_lot;
+        let net_pnl = pnl - commission_fee;
+        let cur_balance = engine.equity_tracker.points.last().map_or(0.0, |p| p.balance);
+        engine.equity_tracker.record(bars.last().map_or(0, |b| b.time_ms), cur_balance + net_pnl, 0.0);
+    }
+
+    // Collect results
+    let trades = &engine.trades;
+    let winning = trades.iter().filter(|t| t.pnl > 0.0).count();
+    let total_trades = trades.len();
+    let total_pnl: f64 = trades.iter().map(|t| t.pnl).sum();
+    let gross_profit: f64 = trades.iter().filter(|t| t.pnl > 0.0).map(|t| t.pnl).sum();
+    let gross_loss: f64 = trades.iter().filter(|t| t.pnl < 0.0).map(|t| t.pnl.abs()).sum();
+    let profit_factor = if gross_loss > 0.0 { gross_profit / gross_loss } else { 0.0 };
+    let win_rate = if total_trades > 0 { winning as f64 / total_trades as f64 * 100.0 } else { 0.0 };
+    let expectancy_r = if total_trades > 0 {
+        trades.iter().map(|t| t.r_multiple).sum::<f64>() / total_trades as f64
+    } else { 0.0 };
+
+    // Update run state with results
+    let mut runs = state.runs.lock().unwrap();
+    if let Some(run) = runs.get_mut(&session_id) {
+        run.status = "done".into();
+        run.equity = engine.equity();
+        run.balance = engine.balance();
+        run.max_dd_pct = engine.max_drawdown_pct();
+        run.trade_count = total_trades;
+        run.total_pnl = total_pnl;
+        run.win_rate = win_rate;
+        run.profit_factor = profit_factor;
+        run.expectancy_r = expectancy_r;
+        run.total_bars = bars.len();
+        run.current_bar_idx = bars.len();
+    }
+
+    Ok(())
+}
+
+async fn load_bars_for_session(session: &SessionState) -> Vec<Bar> {
+    let path = format!("data/fx/{}", session.symbol);
+    match bt_data::load_partition_tree(&path) {
+        Ok(mut all) => {
+            all = bt_data::window(&all, session.start_ts, session.end_ts);
+            all
+        }
+        Err(_) => Vec::new(),
+    }
+}
+
+fn update_run_status(state: &AppState, session_id: &str, status: &str, _error: &str) {
+    let mut runs = state.runs.lock().unwrap();
+    if let Some(run) = runs.get_mut(session_id) {
+        run.status = status.into();
     }
 }
 
