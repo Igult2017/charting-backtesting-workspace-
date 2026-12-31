@@ -9,6 +9,7 @@ import {
 import type { Candle } from './components/Chart';
 import type { RiskSettings } from './lib/persistence';
 import { DEFAULT_RISK_SETTINGS } from './lib/persistence';
+import { registerSMCIndicators } from './lib/smc/smcIndicators';
 
 interface BarData { time: number; open: number; high: number; low: number; close: number; volume: number; }
 
@@ -91,6 +92,9 @@ export default function App() {
         if (savedWs) { setThemeMode(savedWs.themeMode); setActiveSymbolId(savedWs.activeSymbolId); setSecondarySymbolId(savedWs.secondarySymbolId ?? 'GBPUSD'); setChartStyle(savedWs.chartStyle); setActiveIndicators(savedWs.activeIndicators); setMagnetMode(savedWs.magnetMode); setSlippage(savedWs.slippage); setCommissionPerLot(savedWs.commissionPerLot); setReplaySpeed(savedWs.replaySpeed); setSidebarTab(savedWs.sidebarTab); setRightSidebarOpen(savedWs.rightSidebarOpen); setBottomPaneOpen(savedWs.bottomPaneOpen); setBottomTab(savedWs.bottomTab); setActiveLayout(savedWs.activeLayout ?? '2x2'); if (savedWs.riskSettings) setRiskSettings(savedWs.riskSettings); }
         if (importedBars) { setImportedBars(importedBars); setDataSource('csv'); }
         if (result) setBacktestResult(result);
+        
+        // Register SMC native indicators
+        await registerSMCIndicators();
       } catch (e) { console.warn('Failed to load persisted state:', e); }
     } initPersistence();
   }, []);
