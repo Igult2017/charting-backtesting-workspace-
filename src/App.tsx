@@ -112,6 +112,63 @@ export default function App() {
   const handleRiskSettingsClick = useCallback(() => { setRiskSettingsOpen(true); }, []);
   const handleReplayClick = useCallback(() => { velaWorkspaceRef.current?.replay?.play?.(0, replaySpeed); }, [replaySpeed]);
 
+  // Correlation state
+  const [correlationOpen, setCorrelationOpen] = useState(false);
+  const [correlationValue, _setCorrelationValue] = useState<number | null>(null);
+  const [correlationHistory, setCorrelationHistory] = useState<number[]>([]);
+  const rollingWindow = 50;
+
+  // Calculate Pearson correlation between two return series
+  const _calculateCorrelation = useCallback((returns1: number[], returns2: number[]): number => {
+    const n = Math.min(returns1.length, returns2.length);
+    if (n < 2) return 0;
+    const mean1 = returns1.reduce((a, b) => a + b, 0) / n;
+    const mean2 = returns2.reduce((a, b) => a + b, 0) / n;
+    let cov = 0, var1 = 0, var2 = 0;
+    for (let i = 0; i < n; i++) {
+      const d1 = returns1[i] - mean1;
+      const d2 = returns2[i] - mean2;
+      cov += d1 * d2;
+      var1 += d1 * d1;
+      var2 += d2 * d2;
+    }
+    return var1 > 0 && var2 > 0 ? cov / Math.sqrt(var1 * var2) : 0;
+  }, []);
+  void _calculateCorrelation;
+
+  // Compute returns from bars
+  const _computeReturns = useCallback((bars: BarData[]): number[] => {
+    const returns: number[] = [];
+    for (let i = 1; i < bars.length; i++) {
+      const ret = (bars[i].close - bars[i - 1].close) / bars[i - 1].close;
+      returns.push(ret);
+    }
+    return returns;
+  }, []);
+  void _computeReturns;
+
+  // Calculate correlation between primary and secondary symbols during replay
+  const _updateCorrelation = useCallback(() => {
+    const preset = velaWorkspaceRef.current?.getLayoutPresets?.()?.find(p => p.id === activeLayout);
+    if (!preset) return;
+    
+    const primaryCell = preset.cells.find(c => c.id === 'main');
+    const secondaryCell = preset.cells.find(c => c.useSecondarySymbol);
+    if (!primaryCell || !secondaryCell) return;
+    
+    // For now, calculate from active bars if we have both symbols' data
+    // In a full implementation, we'd access per-cell bar data
+  }, [activeLayout]);
+  void _updateCorrelation;
+
+  const _handleReplayChange = useCallback((_playing: boolean, _currentIndex: number, _total: number) => {
+    // Update correlation during replay
+    if (activeLayout.startsWith('correlation')) {
+      // Correlation update would happen here
+    }
+  }, [activeLayout]);
+  void _handleReplayChange;
+
   const startBacktest = useCallback(() => {
     const currentBars = activeBars; if (currentBars.length === 0) return;
     const params = { fastPeriod: 20, slowPeriod: 50, lots: riskSettings.lotSize, stopLossPips: riskSettings.stopLossPips, takeProfitPips: riskSettings.takeProfitPips, pipSize: symbol.pip };
@@ -230,6 +287,66 @@ export default function App() {
                 Run Backtest
               </button>
             </div>
+          </div>
+        </div>
+      )}
+
+      {/* Secondary Symbol Picker Panel */}
+      {false && ( // Disabled for now - using state only
+        <div className="fixed top-16 right-4 z-50 w-[280px] p-3 rounded-none" style={{ backgroundColor: theme.panel, border: `1px solid ${theme.border}`, color: theme.text }}>
+          <div className="flex items-center justify-between mb-3">
+            <span className="text-xs font-bold" style={{ color: theme.accent }}>Secondary Symbol</span>
+            <button onClick={() => {}} className="p-1 hover:opacity-80" style={{ color: theme.muted }}>✕</button>
+          </div>
+          <div>
+            <label className="text-[10px] font-semibold tracking-wider uppercase block mb-1" style={{ color: theme.muted }}>Secondary Symbol</label>
+            <select value={secondarySymbolId} onChange={e => setSecondarySymbolId(e.target.value)} className="w-full px-2 py-1 text-[11px] border outline-none" style={{ backgroundColor: theme.panelAlt, borderColor: theme.border, color: theme.text }}>
+              {SYMBOLS.map(s => (
+                <option key={s.id} value={s.id}>{s.name} ({s.category})</option>
+              ))}
+            </select>
+          </div>
+        </div>
+      )}
+
+      {/* Correlation Metrics Panel */}
+      {correlationOpen && (
+        <div className="fixed top-16 right-4 z-50 w-[360px] max-h-[80vh] p-3 rounded-none" style={{ backgroundColor: theme.panel, border: `1px solid ${theme.border}`, color: theme.text, overflow: 'auto' }}>
+          <div className="flex items-center justify-between mb-3">
+            <span className="text-xs font-bold" style={{ color: theme.accent }}>Correlation Analysis</span>
+            <button onClick={() => setCorrelationOpen(false)} className="p-1 hover:opacity-80" style={{ color: theme.muted }}>✕</button>
+          </div>
+          <div className="space-y-3 mb-3">
+            <div className="text-center p-3 rounded-none" style={{ backgroundColor: theme.panelAlt, border: `1px solid ${theme.border}` }}>
+              <div className="text-[10px] font-semibold tracking-wider uppercase mb-1" style={{ color: theme.muted }}>Current Correlation</div>
+              <div className="text-3xl font-bold" style={{ color: correlationValue !== null ? (correlationValue > 0.5 ? theme.bull : correlationValue < -0.5 ? theme.bear : theme.text) : theme.muted }}>
+                {correlationValue !== null ? correlationValue.toFixed(4) : '—'}
+              </div>
+              <div className="text-[10px] mt-1" style={{ color: theme.muted }}>
+                {correlationValue !== null 
+                  ? (correlationValue > 0.7 ? 'Strong Positive' : correlationValue > 0.3 ? 'Moderate Positive' : correlationValue > -0.3 ? 'Weak/None' : correlationValue > -0.7 ? 'Moderate Negative' : 'Strong Negative')
+                  : 'No data'}
+              </div>
+            </div>
+            <div>
+              <label className="text-[10px] font-semibold tracking-wider uppercase block mb-1" style={{ color: theme.muted }}>Rolling Window</label>
+              <input type="number" step="10" min="10" max="200" value={rollingWindow} onChange={_e => {}} className="w-full px-2 py-1 text-[11px] border outline-none" style={{ backgroundColor: theme.panelAlt, borderColor: theme.border, color: theme.text }} />
+            </div>
+            <div className="text-[10px]" style={{ color: theme.muted }}>
+              Correlation History (last {correlationHistory.length} samples)
+            </div>
+            <div className="h-[120px] relative overflow-hidden" style={{ backgroundColor: theme.panelAlt, border: `1px solid ${theme.border}` }}>
+              {/* Correlation history mini chart */}
+              <canvas width={340} height={120} style={{ width: '100%', height: '100%' }}></canvas>
+            </div>
+          </div>
+          <div className="pt-2 border-t flex gap-2" style={{ borderColor: theme.border }}>
+            <button onClick={() => {}} className="flex-1 px-2 py-2 text-[11px] font-bold cursor-pointer" style={{ backgroundColor: theme.accent, color: '#fff', border: 'none' }}>
+              Calculate Now
+            </button>
+            <button onClick={() => setCorrelationHistory([])} className="flex-1 px-2 py-2 text-[11px] font-bold cursor-pointer" style={{ backgroundColor: theme.panelAlt, color: theme.text, border: `1px solid ${theme.border}` }}>
+              Clear History
+            </button>
           </div>
         </div>
       )}
