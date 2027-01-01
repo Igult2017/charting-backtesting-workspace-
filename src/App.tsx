@@ -2,6 +2,7 @@ import { useState, useEffect, useRef, useCallback, useMemo } from 'react';
 import { VelaWorkspace, type VelaWorkspaceHandle, type BacktestResults, LAYOUT_PRESETS } from './components/VelaWorkspace';
 import EquityCurve from './components/EquityCurve';
 import { BacktestResult } from './lib/backtest';
+import LeftRail from './components/LeftRail';
 import {
   importBars, exportBars, importResult, exportResult,
   importWorkspace, exportWorkspace, isIndexedDbAvailable as checkIdbAvailable,
@@ -57,7 +58,7 @@ export default function App() {
   const [bottomPaneOpen, setBottomPaneOpen] = useState(true);
   const [bottomTab, setBottomTab] = useState<'rsi' | 'positions' | 'history' | 'notes'>('rsi');
   const [sidebarTab, setSidebarTab] = useState<'watchlist' | 'objects' | 'alerts'>('watchlist');
-  const [_activeTool, _setActiveTool] = useState<string | null>(null);
+  const [activeTool, setActiveTool] = useState<string | null>(null);
   const [magnetMode, setMagnetMode] = useState(false);
   const [backtestResult, setBacktestResult] = useState<BacktestResult | null>(null);
   const [activeIndicators, setActiveIndicators] = useState<string[]>([]);
@@ -427,7 +428,23 @@ export default function App() {
     <div className="h-screen w-screen overflow-hidden flex flex-col select-none" style={{ fontFamily: 'Jost, sans-serif', fontSize: '13px', backgroundColor: theme.bg, color: theme.text }}>
       <style>{`* { box-sizing: border-box; border-radius: 0px !important; box-shadow: none !important; } ::-webkit-scrollbar { width: 5px; height: 5px; } ::-webkit-scrollbar-track { background: transparent; } ::-webkit-scrollbar-thumb { background: ${theme.border}; } input, select, textarea { color: ${theme.text}; background: ${theme.panelAlt}; border: 1px solid ${theme.border}; }`}</style>
 
-      <div className="flex-1 min-h-0 relative">
+      <div className="flex-1 min-h-0 relative flex">
+        <LeftRail
+          activeTool={activeTool ?? ''}
+          onToolSelect={setActiveTool}
+          magnetMode={magnetMode}
+          onMagnetToggle={() => setMagnetMode(!magnetMode)}
+          onClearDrawings={() => velaWorkspaceRef.current?.clearDrawings?.()}
+          theme={{
+            panel: theme.panel,
+            border: theme.border,
+            muted: theme.muted,
+            text: theme.text,
+            accent: theme.accent,
+            bull: theme.bull,
+            bear: theme.bear,
+          }}
+        />
         <VelaWorkspace
           ref={velaWorkspaceRef}
           bars={activeBars}

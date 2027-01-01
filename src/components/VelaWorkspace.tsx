@@ -147,6 +147,7 @@ interface VelaWorkspaceHandle {
   showRiskSettings: () => void;
   setNewsEvents: (events: NewsEventData[]) => void;
   setNewsFilter: (impacts: ('High' | 'Medium' | 'Low')[]) => void;
+  clearDrawings: () => void;
   replay: {
     play: (fromIndex?: number, intervalMs?: number) => Promise<void>;
     pause: () => void;
@@ -399,6 +400,22 @@ const VelaWorkspace = forwardRef<VelaWorkspaceHandle, VelaWorkspaceProps>(({
       step: () => { const ws = workspaceRef.current; if (!ws) return; const preset = getLayoutPreset(currentLayoutRef.current); if (!preset) return; for (const c of preset.cells) { const cell = ws.cell(c.id); if (cell) cell.chart.replay.step(); } },
       stop: () => { const ws = workspaceRef.current; if (!ws) return; const preset = getLayoutPreset(currentLayoutRef.current); if (!preset) return; for (const c of preset.cells) { const cell = ws.cell(c.id); if (cell) cell.chart.replay.stop(); } },
       isPlaying: () => { const ws = workspaceRef.current; if (!ws) return false; const cell = ws.cell('main'); if (cell) return cell.chart.replay.state?.isPlaying ?? false; return false; },
+    },
+    clearDrawings: () => {
+      const ws = workspaceRef.current; if (!ws) return;
+      const preset = getLayoutPreset(currentLayoutRef.current); if (!preset) return;
+      for (const cellConfig of preset.cells) {
+        const cell = ws.cell(cellConfig.id); if (cell && cell.chart) {
+          // Vela chart API to clear drawings
+          if (typeof cell.chart.clearDrawings === 'function') {
+            cell.chart.clearDrawings();
+          } else if (typeof cell.chart.removeAllDrawings === 'function') {
+            cell.chart.removeAllDrawings();
+          } else if (cell.chart.drawingController && typeof cell.chart.drawingController.clear === 'function') {
+            cell.chart.drawingController.clear();
+          }
+        }
+      }
     },
     _workspace: null,
   }), [getLayoutPreset, baseTimeframe, symbol, theme, barsToUse, addNewsMarkersToChart]);
