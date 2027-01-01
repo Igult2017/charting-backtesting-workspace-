@@ -89,17 +89,46 @@ const TF_MS: Record<string, number> = {
 function resampleBars(bars: BarData[], baseTf: string, targetTf: string): BarData[] {
   const baseMs = TF_MS[baseTf] ?? 60 * 1000;
   const targetMs = TF_MS[targetTf] ?? 60 * 1000;
-  if (targetMs <= baseMs) return bars;
+  if (targetMs === baseMs) return bars;
   const ratio = targetMs / baseMs;
-  if (!Number.isInteger(ratio)) { console.warn(`Cannot resample ${baseTf} to ${targetTf}: non-integer ratio`); return bars; }
+  
+  // Upsampling (target > base): aggregate multiple base bars into one target bar
+  if (targetMs > baseMs) {
+    if (!Number.isInteger(ratio)) { console.warn(`Cannot resample ${baseTf} to ${targetTf}: non-integer ratio`); return bars; }
+    const resampled: BarData[] = [];
+    for (let i = 0; i < bars.length; i += ratio) {
+      const chunk = bars.slice(i, i + ratio);
+      if (chunk.length === 0) continue;
+      const first = chunk[0]; const last = chunk[chunk.length - 1];
+      let high = -Infinity, low = Infinity, volume = 0;
+      for (const bar of chunk) { high = Math.max(high, bar.high); low = Math.min(low, bar.low); volume += bar.volume; }
+      resampled.push({ time: first.time, open: first.open, high, low, close: last.close, volume });
+    }
+    return resampled;
+  }
+  
+  // Downsampling (target < base): subdivide each base bar into target bars
+  // This is approximate - we interpolate linearly within the bar
+  const invRatio = baseMs / targetMs;
+  if (!Number.isInteger(invRatio)) { console.warn(`Cannot resample ${baseTf} to ${targetTf}: non-integer ratio`); return bars; }
   const resampled: BarData[] = [];
-  for (let i = 0; i < bars.length; i += ratio) {
-    const chunk = bars.slice(i, i + ratio);
-    if (chunk.length === 0) continue;
-    const first = chunk[0]; const last = chunk[chunk.length - 1];
-    let high = -Infinity, low = Infinity, volume = 0;
-    for (const bar of chunk) { high = Math.max(high, bar.high); low = Math.min(low, bar.low); volume += bar.volume; }
-    resampled.push({ time: first.time, open: first.open, high, low, close: last.close, volume });
+  for (let i = 0; i < bars.length; i++) {
+    const bar = bars[i];
+    // Linear interpolation within the bar
+    const totalSteps = invRatio;
+    for (let step = 0; step < totalSteps; step++) {
+      const t = step / totalSteps;
+      const nextT = (step + 1) / totalSteps;
+      const stepTime = bar.time + step * targetMs;
+      // Approximate open/high/low/close for this sub-interval
+      const stepOpen = bar.open + (bar.close - bar.open) * t;
+      const stepClose = bar.open + (bar.close - bar.open) * nextT;
+      const stepHigh = Math.max(stepOpen, stepClose);
+      const stepLow = Math.min(stepOpen, stepClose);
+      // Add some intra-bar volatility
+      const vol = (bar.high - bar.low) / totalSteps;
+      resampled.push({ time: stepTime, open: stepOpen, high: stepHigh + vol * 0.1, low: stepLow - vol * 0.1, close: stepClose, volume: bar.volume / totalSteps });
+    }
   }
   return resampled;
 }
@@ -140,6 +169,7 @@ interface BacktestResults {
 
 interface VelaWorkspaceProps {
   bars: BarData[];
+  secondaryBars?: BarData[];
   importedBars: BarData[];
   dataSource: 'synthetic' | 'csv';
   symbol: string;
@@ -156,7 +186,7 @@ interface VelaWorkspaceProps {
 }
 
 const VelaWorkspace = forwardRef<VelaWorkspaceHandle, VelaWorkspaceProps>(({
-  bars, importedBars, dataSource, symbol, secondarySymbol, timeframe: baseTimeframe = '5m',
+  bars, secondaryBars, importedBars, dataSource, symbol, secondarySymbol, timeframe: baseTimeframe = '5m',
   theme = 'dark', layout: layoutId = 'single',
   onReady, onReplayChange, onReplayClick, onResultsClick, onRiskSettingsClick,
   newsEvents = [],
@@ -236,15 +266,19 @@ const VelaWorkspace = forwardRef<VelaWorkspaceHandle, VelaWorkspaceProps>(({
     const cells: Record<string, any> = {};
     for (const cellConfig of preset.cells) {
       let cellSymbol = symbol;
-      if (cellConfig.useSecondarySymbol && secondarySymbol) {
+      let cellBarsSource: BarData[] = barsToUse;
+      if (cellConfig.useSecondarySymbol && secondarySymbol && secondaryBars) {
         cellSymbol = secondarySymbol;
+        cellBarsSource = secondaryBars;
       } else if (cellConfig.symbol) {
         cellSymbol = cellConfig.symbol;
+        // If a specific symbol is configured but it's not primary or secondary, use primary bars
+        // In a real app, you'd fetch data for that symbol
       }
       
       let cellBars: BarData[];
-      if (cellConfig.timeframe === baseTimeframe) cellBars = barsToUse;
-      else cellBars = resampleBars(barsToUse, baseTimeframe, cellConfig.timeframe);
+      if (cellConfig.timeframe === baseTimeframe) cellBars = cellBarsSource;
+      else cellBars = resampleBars(cellBarsSource, baseTimeframe, cellConfig.timeframe);
       cellBarsRef.current.set(cellConfig.id, cellBars);
       cells[cellConfig.id] = {
         symbol: cellSymbol, timeframe: cellConfig.timeframe, priceStyle: 'candles', bars: 500,
@@ -252,7 +286,7 @@ const VelaWorkspace = forwardRef<VelaWorkspaceHandle, VelaWorkspaceProps>(({
       };
     }
     return cells;
-  }, [barsToUse, baseTimeframe, symbol, secondarySymbol]);
+  }, [barsToUse, secondaryBars, baseTimeframe, symbol, secondarySymbol]);
 
   const buildWorkspaceOptions = useCallback((): VelaWorkspaceOptions => {
     const preset = getLayoutPreset(currentLayoutRef.current);
@@ -424,14 +458,18 @@ const VelaWorkspace = forwardRef<VelaWorkspaceHandle, VelaWorkspaceProps>(({
     const preset = getLayoutPreset(currentLayoutRef.current); if (!preset) return;
     for (const cellConfig of preset.cells) {
       const cell = ws.cell(cellConfig.id); if (!cell) continue;
-      let cellBars: BarData[] = cellConfig.timeframe === baseTimeframe ? barsToUse : resampleBars(barsToUse, baseTimeframe, cellConfig.timeframe);
+      let cellBarsSource: BarData[] = barsToUse;
+      if (cellConfig.useSecondarySymbol && secondarySymbol && secondaryBars) {
+        cellBarsSource = secondaryBars;
+      }
+      let cellBars: BarData[] = cellConfig.timeframe === baseTimeframe ? cellBarsSource : resampleBars(cellBarsSource, baseTimeframe, cellConfig.timeframe);
       cellBarsRef.current.set(cellConfig.id, cellBars);
       const chart = cell.chart as any;
       if (chart && typeof chart.setData === 'function') {
         chart.setData({ [cellConfig.id]: cellBars.map(b => ({ time: b.time, open: b.open, high: b.high, low: b.low, close: b.close, volume: b.volume })) });
       }
     }
-  }, [barsToUse, baseTimeframe, symbol, isMounted, getLayoutPreset]);
+  }, [barsToUse, secondaryBars, baseTimeframe, symbol, secondarySymbol, isMounted, getLayoutPreset]);
 
   return (
     <div ref={containerRef} style={{ width: '100%', height: '100%', minHeight: '600px' }} className="vela-workspace-container">

@@ -86,6 +86,11 @@ export default function App() {
     return generateSyntheticBars(activeSymbolId, '5m', 500);
   }, [velaWorkspaceRef, dataSource, importedBars, activeSymbolId]);
 
+  const secondaryBars = useMemo(() => {
+    if (dataSource === 'csv' && importedBars) return importedBars.map(b => ({ time: b.time, open: b.open, high: b.high, low: b.low, close: b.close, volume: b.volume }));
+    return generateSyntheticBars(secondarySymbolId, '5m', 500);
+  }, [dataSource, importedBars, secondarySymbolId]);
+
   useEffect(() => {
     async function initPersistence() {
       const available = checkIdbAvailable(); setIsIdbAvailable(available); if (!available) return;
@@ -341,6 +346,7 @@ export default function App() {
         <VelaWorkspace
           ref={velaWorkspaceRef}
           bars={activeBars}
+          secondaryBars={secondaryBars}
           importedBars={dataSource === 'csv' ? (importedBars ?? []).map(b => ({ time: b.time, open: b.open, high: b.high, low: b.low, close: b.close, volume: b.volume })) : []}
           dataSource={dataSource} symbol={activeSymbolId} secondarySymbol={secondarySymbolId} timeframe="5m" theme={themeMode}
           onReplayClick={handleReplayClick}
