@@ -27,6 +27,8 @@ export interface WorkspaceState {
   activeLayout: string;
   riskSettings: RiskSettings;
   secondarySymbolId: string;
+  secondarySymbolId2: string;
+  secondarySymbolId3: string;
 }
 
 export interface RiskSettings {

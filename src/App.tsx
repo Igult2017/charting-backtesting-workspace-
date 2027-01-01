@@ -50,6 +50,8 @@ export default function App() {
   const [themeMode, setThemeMode] = useState<'dark' | 'light'>('dark');
   const [activeSymbolId, setActiveSymbolId] = useState('EURUSD');
   const [secondarySymbolId, setSecondarySymbolId] = useState('GBPUSD');
+  const [secondarySymbolId2, setSecondarySymbolId2] = useState('AUDUSD');
+  const [secondarySymbolId3, setSecondarySymbolId3] = useState('NZDUSD');
   const [chartStyle, setChartStyle] = useState<'candles' | 'hollow' | 'line' | 'area'>('candles');
   const [rightSidebarOpen, setRightSidebarOpen] = useState(true);
   const [bottomPaneOpen, setBottomPaneOpen] = useState(true);
@@ -92,12 +94,22 @@ export default function App() {
     return generateSyntheticBars(secondarySymbolId, '5m', 500);
   }, [dataSource, importedBars, secondarySymbolId]);
 
+  const secondaryBars2 = useMemo(() => {
+    if (dataSource === 'csv' && importedBars) return importedBars.map(b => ({ time: b.time, open: b.open, high: b.high, low: b.low, close: b.close, volume: b.volume }));
+    return generateSyntheticBars(secondarySymbolId2, '5m', 500);
+  }, [dataSource, importedBars, secondarySymbolId2]);
+
+  const secondaryBars3 = useMemo(() => {
+    if (dataSource === 'csv' && importedBars) return importedBars.map(b => ({ time: b.time, open: b.open, high: b.high, low: b.low, close: b.close, volume: b.volume }));
+    return generateSyntheticBars(secondarySymbolId3, '5m', 500);
+  }, [dataSource, importedBars, secondarySymbolId3]);
+
   useEffect(() => {
     async function initPersistence() {
       const available = checkIdbAvailable(); setIsIdbAvailable(available); if (!available) return;
       try {
         const [savedWs, importedBars, result] = await Promise.all([importWorkspace(), importBars(), importResult()]);
-        if (savedWs) { setThemeMode(savedWs.themeMode); setActiveSymbolId(savedWs.activeSymbolId); setSecondarySymbolId(savedWs.secondarySymbolId ?? 'GBPUSD'); setChartStyle(savedWs.chartStyle); setActiveIndicators(savedWs.activeIndicators); setMagnetMode(savedWs.magnetMode); setSlippage(savedWs.slippage); setCommissionPerLot(savedWs.commissionPerLot); setReplaySpeed(savedWs.replaySpeed); setSidebarTab(savedWs.sidebarTab); setRightSidebarOpen(savedWs.rightSidebarOpen); setBottomPaneOpen(savedWs.bottomPaneOpen); setBottomTab(savedWs.bottomTab); setActiveLayout(savedWs.activeLayout ?? '2x2'); if (savedWs.riskSettings) setRiskSettings(savedWs.riskSettings); }
+        if (savedWs) { setThemeMode(savedWs.themeMode); setActiveSymbolId(savedWs.activeSymbolId); setSecondarySymbolId(savedWs.secondarySymbolId ?? 'GBPUSD'); setSecondarySymbolId2(savedWs.secondarySymbolId2 ?? 'AUDUSD'); setSecondarySymbolId3(savedWs.secondarySymbolId3 ?? 'NZDUSD'); setChartStyle(savedWs.chartStyle); setActiveIndicators(savedWs.activeIndicators); setMagnetMode(savedWs.magnetMode); setSlippage(savedWs.slippage); setCommissionPerLot(savedWs.commissionPerLot); setReplaySpeed(savedWs.replaySpeed); setSidebarTab(savedWs.sidebarTab); setRightSidebarOpen(savedWs.rightSidebarOpen); setBottomPaneOpen(savedWs.bottomPaneOpen); setBottomTab(savedWs.bottomTab); setActiveLayout(savedWs.activeLayout ?? '2x2'); if (savedWs.riskSettings) setRiskSettings(savedWs.riskSettings); }
         if (importedBars) { setImportedBars(importedBars); setDataSource('csv'); }
         if (result) setBacktestResult(result);
         
@@ -108,8 +120,8 @@ export default function App() {
   }, []);
 
   useEffect(() => {
-    async function persist() { if (!isIdbAvailable) return; try { await exportWorkspace({ themeMode, activeSymbolId, activeTfId: '5m', chartStyle, activeIndicators, magnetMode, slippage, commissionPerLot, replaySpeed, sidebarTab, rightSidebarOpen, bottomPaneOpen, bottomTab, activeLayout, riskSettings, secondarySymbolId }); } catch (e) { console.warn('Failed to persist workspace:', e); } } persist();
-  }, [themeMode, activeSymbolId, secondarySymbolId, chartStyle, activeIndicators, magnetMode, slippage, commissionPerLot, replaySpeed, sidebarTab, rightSidebarOpen, bottomPaneOpen, bottomTab, activeLayout, riskSettings, isIdbAvailable]);
+    async function persist() { if (!isIdbAvailable) return; try { await exportWorkspace({ themeMode, activeSymbolId, activeTfId: '5m', chartStyle, activeIndicators, magnetMode, slippage, commissionPerLot, replaySpeed, sidebarTab, rightSidebarOpen, bottomPaneOpen, bottomTab, activeLayout, riskSettings, secondarySymbolId, secondarySymbolId2, secondarySymbolId3 }); } catch (e) { console.warn('Failed to persist workspace:', e); } } persist();
+  }, [themeMode, activeSymbolId, secondarySymbolId, secondarySymbolId2, secondarySymbolId3, chartStyle, activeIndicators, magnetMode, slippage, commissionPerLot, replaySpeed, sidebarTab, rightSidebarOpen, bottomPaneOpen, bottomTab, activeLayout, riskSettings, isIdbAvailable]);
 
   useEffect(() => { async function persist() { if (!isIdbAvailable || !importedBars) return; try { await exportBars(importedBars); } catch (e) { console.warn('Failed to persist bars:', e); } } persist(); }, [importedBars, isIdbAvailable]);
 
@@ -420,8 +432,10 @@ export default function App() {
           ref={velaWorkspaceRef}
           bars={activeBars}
           secondaryBars={secondaryBars}
+          secondaryBars2={secondaryBars2}
+          secondaryBars3={secondaryBars3}
           importedBars={dataSource === 'csv' ? (importedBars ?? []).map(b => ({ time: b.time, open: b.open, high: b.high, low: b.low, close: b.close, volume: b.volume })) : []}
-          dataSource={dataSource} symbol={activeSymbolId} secondarySymbol={secondarySymbolId} timeframe="5m" theme={themeMode}
+          dataSource={dataSource} symbol={activeSymbolId} secondarySymbol={secondarySymbolId} secondarySymbol2={secondarySymbolId2} secondarySymbol3={secondarySymbolId3} timeframe="5m" theme={themeMode}
           onReplayClick={handleReplayClick}
           onReplayChange={handleReplayChange}
           onResultsClick={handleResultsClick} onRiskSettingsClick={handleRiskSettingsClick}
@@ -618,16 +632,32 @@ export default function App() {
           <div className="space-y-2">
             <div>
               <label className="text-[10px] font-semibold tracking-wider uppercase block mb-1" style={{ color: theme.muted }}>Main Pair</label>
-              <select value={activeSymbolId} onChange={e => { setActiveSymbolId(e.target.value); setActiveLayout('correlation-2'); setCorrelationPanelOpen(false); }} className="w-full px-2 py-1 text-[11px] border outline-none" style={{ backgroundColor: theme.panelAlt, borderColor: theme.border, color: theme.text }}>
+              <select value={activeSymbolId} onChange={e => { setActiveSymbolId(e.target.value); setCorrelationPanelOpen(false); }} className="w-full px-2 py-1 text-[11px] border outline-none" style={{ backgroundColor: theme.panelAlt, borderColor: theme.border, color: theme.text }}>
                 {SYMBOLS.map(s => (
                   <option key={s.id} value={s.id}>{s.name} ({s.category})</option>
                 ))}
               </select>
             </div>
             <div>
-              <label className="text-[10px] font-semibold tracking-wider uppercase block mb-1" style={{ color: theme.muted }}>Secondary Pair</label>
-              <select value={secondarySymbolId} onChange={e => { setSecondarySymbolId(e.target.value); setActiveLayout('correlation-2'); setCorrelationPanelOpen(false); }} className="w-full px-2 py-1 text-[11px] border outline-none" style={{ backgroundColor: theme.panelAlt, borderColor: theme.border, color: theme.text }}>
+              <label className="text-[10px] font-semibold tracking-wider uppercase block mb-1" style={{ color: theme.muted }}>Secondary Pair 1</label>
+              <select value={secondarySymbolId} onChange={e => { setSecondarySymbolId(e.target.value); setCorrelationPanelOpen(false); }} className="w-full px-2 py-1 text-[11px] border outline-none" style={{ backgroundColor: theme.panelAlt, borderColor: theme.border, color: theme.text }}>
                 {SYMBOLS.filter(s => s.id !== activeSymbolId).map(s => (
+                  <option key={s.id} value={s.id}>{s.name} ({s.category})</option>
+                ))}
+              </select>
+            </div>
+            <div>
+              <label className="text-[10px] font-semibold tracking-wider uppercase block mb-1" style={{ color: theme.muted }}>Secondary Pair 2</label>
+              <select value={secondarySymbolId2} onChange={e => { setSecondarySymbolId2(e.target.value); setCorrelationPanelOpen(false); }} className="w-full px-2 py-1 text-[11px] border outline-none" style={{ backgroundColor: theme.panelAlt, borderColor: theme.border, color: theme.text }}>
+                {SYMBOLS.filter(s => s.id !== activeSymbolId && s.id !== secondarySymbolId).map(s => (
+                  <option key={s.id} value={s.id}>{s.name} ({s.category})</option>
+                ))}
+              </select>
+            </div>
+            <div>
+              <label className="text-[10px] font-semibold tracking-wider uppercase block mb-1" style={{ color: theme.muted }}>Secondary Pair 3</label>
+              <select value={secondarySymbolId3} onChange={e => { setSecondarySymbolId3(e.target.value); setCorrelationPanelOpen(false); }} className="w-full px-2 py-1 text-[11px] border outline-none" style={{ backgroundColor: theme.panelAlt, borderColor: theme.border, color: theme.text }}>
+                {SYMBOLS.filter(s => s.id !== activeSymbolId && s.id !== secondarySymbolId && s.id !== secondarySymbolId2).map(s => (
                   <option key={s.id} value={s.id}>{s.name} ({s.category})</option>
                 ))}
               </select>
