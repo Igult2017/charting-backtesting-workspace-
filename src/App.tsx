@@ -1,5 +1,5 @@
 import { useState, useEffect, useRef, useCallback, useMemo } from 'react';
-import { VelaWorkspace, type VelaWorkspaceHandle, type BacktestResults } from './components/VelaWorkspace';
+import { VelaWorkspace, type VelaWorkspaceHandle, type BacktestResults, LAYOUT_PRESETS } from './components/VelaWorkspace';
 import EquityCurve from './components/EquityCurve';
 import { BacktestResult } from './lib/backtest';
 import {
@@ -68,6 +68,7 @@ export default function App() {
   // Risk settings
   const [riskSettings, setRiskSettings] = useState<RiskSettings>(DEFAULT_RISK_SETTINGS);
   const [riskSettingsOpen, setRiskSettingsOpen] = useState(false);
+  const [layoutSettingsOpen, setLayoutSettingsOpen] = useState(false);
 
   // Results panel
   const [resultsOpen, setResultsOpen] = useState(false);
@@ -121,7 +122,10 @@ export default function App() {
 
   const handleResultsClick = useCallback((results: BacktestResults | null) => { resultsRef.current = results; setResultsOpen(true); }, []);
   const handleRiskSettingsClick = useCallback(() => { setRiskSettingsOpen(true); }, []);
-  const handleReplayClick = useCallback(() => { velaWorkspaceRef.current?.replay?.play?.(0, replaySpeed); }, [replaySpeed]);
+  const handleReplayClick = useCallback(() => {
+    const firstBar = activeBars[0];
+    velaWorkspaceRef.current?.replay?.play?.(firstBar?.time, replaySpeed);
+  }, [replaySpeed, activeBars]);
 
   // Correlation state
   const [correlationOpen, setCorrelationOpen] = useState(false);
@@ -159,7 +163,7 @@ export default function App() {
   }, []);
   void _computeReturns;
 
-  // Calculate correlation between primary and secondary symbols during replay
+// Calculate correlation between primary and secondary symbols (static or during replay)
   const updateCorrelation = useCallback(() => {
     const preset = velaWorkspaceRef.current?.getLayoutPresets?.()?.find(p => p.id === activeLayout);
     if (!preset) return;
@@ -172,7 +176,7 @@ export default function App() {
     const secondaryBars = velaWorkspaceRef.current?.getCellBars?.(secondaryCell.id) ?? [];
     
     if (primaryBars.length < 2 || secondaryBars.length < 2) return;
-    
+
     const primaryReturns = _computeReturns(primaryBars);
     const secondaryReturns = _computeReturns(secondaryBars);
     
@@ -180,15 +184,11 @@ export default function App() {
     _setCorrelationValue(correlation);
     setCorrelationHistory(prev => [...prev.slice(-(rollingWindow - 1)), correlation]);
   }, [activeLayout, _computeReturns, _calculateCorrelation, rollingWindow]);
-  void updateCorrelation;
 
-  const handleReplayChange = useCallback((playing: boolean, _currentIndex: number, _total: number) => {
-    // Update correlation during replay
-    if (playing && activeLayout.startsWith('correlation')) {
-      updateCorrelation();
-    }
-  }, [activeLayout, updateCorrelation]);
-  void handleReplayChange;
+  // Update correlation when layout, symbols, or data changes
+  useEffect(() => {
+    updateCorrelation();
+  }, [updateCorrelation, activeLayout, activeSymbolId, secondarySymbolId, activeBars, dataSource]);
 
   // Render correlation history chart
   useEffect(() => {
@@ -350,7 +350,6 @@ export default function App() {
           importedBars={dataSource === 'csv' ? (importedBars ?? []).map(b => ({ time: b.time, open: b.open, high: b.high, low: b.low, close: b.close, volume: b.volume })) : []}
           dataSource={dataSource} symbol={activeSymbolId} secondarySymbol={secondarySymbolId} timeframe="5m" theme={themeMode}
           onReplayClick={handleReplayClick}
-          onReplayChange={handleReplayChange}
           onResultsClick={handleResultsClick} onRiskSettingsClick={handleRiskSettingsClick}
           onReady={(ws) => { if (velaWorkspaceRef.current) velaWorkspaceRef.current._workspace = ws; }}
         />
@@ -395,12 +394,48 @@ export default function App() {
         </div>
       )}
 
+      {/* Layout Selector Panel */}
+      {layoutSettingsOpen && (
+        <div className="fixed top-16 left-4 z-50 w-[320px] p-3 rounded-none" style={{ backgroundColor: theme.panel, border: `1px solid ${theme.border}`, color: theme.text }}>
+          <div className="flex items-center justify-between mb-3">
+            <span className="text-xs font-bold" style={{ color: theme.accent }}>Layout Selector</span>
+            <button onClick={() => setLayoutSettingsOpen(false)} className="p-1 hover:opacity-80" style={{ color: theme.muted }}>✕</button>
+          </div>
+          <div className="space-y-2">
+            {LAYOUT_PRESETS.map(preset => (
+              <button
+                key={preset.id}
+                onClick={() => {
+                  setActiveLayout(preset.id);
+                  velaWorkspaceRef.current?.setLayout(preset.id);
+                  setLayoutSettingsOpen(false);
+                }}
+                className={`w-full text-left px-2 py-2 text-[11px] border rounded-none transition-colors ${
+                  activeLayout === preset.id
+                    ? 'bg-blue-600 border-blue-500 text-white'
+                    : 'hover:bg-gray-700 border-gray-600 text-gray-200'
+                }`}
+                style={{ backgroundColor: activeLayout === preset.id ? theme.accent : theme.panelAlt, borderColor: activeLayout === preset.id ? theme.accent : theme.border }}
+              >
+                <div className="font-medium">{preset.name}</div>
+                <div className="text-[10px] opacity-75 mt-0.5">
+                  {preset.cells.map(c => `${c.title} (${c.timeframe})`).join(' | ')}
+                </div>
+              </button>
+            ))}
+          </div>
+        </div>
+      )}
+
       {/* Risk Settings Panel */}
       {riskSettingsOpen && (
         <div className="fixed top-16 left-4 z-50 w-[360px] p-3 rounded-none" style={{ backgroundColor: theme.panel, border: `1px solid ${theme.border}`, color: theme.text }}>
           <div className="flex items-center justify-between mb-3">
             <span className="text-xs font-bold" style={{ color: theme.accent }}>Risk Settings</span>
-            <button onClick={() => { setRiskSettingsOpen(false); }} className="p-1 hover:opacity-80" style={{ color: theme.muted }}>✕</button>
+            <div className="flex items-center gap-1">
+              <button onClick={() => setLayoutSettingsOpen(true)} className="p-1 hover:opacity-80" style={{ color: theme.muted }} title="Layout Selector">⊞</button>
+              <button onClick={() => { setRiskSettingsOpen(false); }} className="p-1 hover:opacity-80" style={{ color: theme.muted }}>✕</button>
+            </div>
           </div>
           <div className="space-y-3">
             <div>

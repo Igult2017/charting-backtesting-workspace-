@@ -362,14 +362,18 @@ const VelaWorkspace = forwardRef<VelaWorkspaceHandle, VelaWorkspaceProps>(({
       }
     },
     replay: {
-      play: async (fromIndex?: number, intervalMs?: number) => {
+      play: async (fromTimeMs?: number, intervalMs?: number) => {
         const ws = workspaceRef.current; if (!ws) return;
         const preset = getLayoutPreset(currentLayoutRef.current); if (!preset) return;
         for (const cellConfig of preset.cells) {
           const cell = ws.cell(cellConfig.id); if (!cell) continue;
           const cellBars = cellBarsRef.current.get(cellConfig.id) ?? barsToUse;
-          const idx = fromIndex ?? 0;
-          await cell.chart.replay.start({ from: cellBars[idx]?.time });
+          // Find index by timestamp for time-sync across timeframes
+          const idx = fromTimeMs != null 
+            ? cellBars.findIndex(b => b.time >= fromTimeMs)
+            : 0;
+          const startTime = cellBars[idx >= 0 ? idx : 0]?.time;
+          await cell.chart.replay.start({ from: startTime });
           if (intervalMs != null) cell.chart.replay.play(intervalMs);
         }
       },
