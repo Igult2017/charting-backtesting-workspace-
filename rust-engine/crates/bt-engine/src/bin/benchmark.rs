@@ -8,13 +8,21 @@ use std::time::Instant;
 
 fn build_history(count: usize) -> Vec<Bar> {
     (0..count)
-        .map(|i| Bar {
-            time_ms: i as i64 * 60_000,
-            open: 1.0800 + (i as f64 * 0.0001),
-            high: 1.0805 + (i as f64 * 0.0001),
-            low: 1.0795 + (i as f64 * 0.0001),
-            close: 1.0800 + (i as f64 * 0.0001),
-            volume: 100.0,
+        .map(|i| {
+            let base = 1.0800 + (i as f64 * 0.0001);
+            let spread = 0.0001;
+            Bar {
+                time_ms: i as i64 * 60_000,
+                bid_open: base,
+                bid_high: base + 0.0005,
+                bid_low: base - 0.0005,
+                bid_close: base,
+                ask_open: base + spread,
+                ask_high: base + spread + 0.0005,
+                ask_low: base + spread - 0.0005,
+                ask_close: base + spread,
+                volume: 100.0,
+            }
         })
         .collect()
 }
@@ -27,7 +35,7 @@ fn main() {
 
     let start = Instant::now();
     let mut engine = Engine::new(10000.0);
-    run_strategy(&mut engine, "EURUSD", &strat, &bars, 1.0800, 1.0801);
+    run_strategy(&mut engine, "EURUSD", &strat, &bars);
     let elapsed = start.elapsed();
 
     let bars_per_sec = (count as f64) / elapsed.as_secs_f64();

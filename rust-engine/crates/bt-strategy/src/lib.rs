@@ -33,6 +33,18 @@ pub struct BarContext<'a> {
     pub slow_ema_prev: Option<f64>,
 }
 
+impl<'a> BarContext<'a> {
+    /// Get midpoint close for the current bar
+    pub fn mid_close(&self) -> f64 {
+        self.bar.mid_close()
+    }
+
+    /// Get midpoint close for the previous bar
+    pub fn prev_mid_close(&self) -> Option<f64> {
+        self.prev_bar.map(|b| b.mid_close())
+    }
+}
+
 /// A rule that evaluates to true/false on a bar context.
 pub trait Rule: Send + Sync {
     fn eval(&self, ctx: &BarContext) -> bool;
@@ -56,19 +68,19 @@ pub trait Strategy: Send + Sync {
 
 /// ---------- Built-in rules ----------
 
-/// Price close above a level.
+/// Price close above a level (uses midpoint).
 pub struct CloseAbove(pub f64);
 impl Rule for CloseAbove {
-    fn eval(&self, _ctx: &BarContext) -> bool {
-        _ctx.bar.close > self.0
+    fn eval(&self, ctx: &BarContext) -> bool {
+        ctx.mid_close() > self.0
     }
 }
 
-/// Price close below a level.
+/// Price close below a level (uses midpoint).
 pub struct CloseBelow(pub f64);
 impl Rule for CloseBelow {
-    fn eval(&self, _ctx: &BarContext) -> bool {
-        _ctx.bar.close < self.0
+    fn eval(&self, ctx: &BarContext) -> bool {
+        ctx.mid_close() < self.0
     }
 }
 
@@ -170,9 +182,11 @@ impl Strategy for EMACrossover {
         }
 
         // No position - look for entry
+        // Use midpoint close for signal generation
+        let mid_close = ctx.mid_close();
         if fast_curr > slow_curr && fast_prev <= slow_prev {
-            let sl = self.stop_loss_pips.map(|p| ctx.bar.close - p * self.pip_size);
-            let tp = self.take_profit_pips.map(|p| ctx.bar.close + p * self.pip_size);
+            let sl = self.stop_loss_pips.map(|p| mid_close - p * self.pip_size);
+            let tp = self.take_profit_pips.map(|p| mid_close + p * self.pip_size);
             return Signal::Entry {
                 side: Side::Buy,
                 lots: self.lots,
@@ -181,8 +195,8 @@ impl Strategy for EMACrossover {
             };
         }
         if fast_curr < slow_curr && fast_prev >= slow_prev {
-            let sl = self.stop_loss_pips.map(|p| ctx.bar.close + p * self.pip_size);
-            let tp = self.take_profit_pips.map(|p| ctx.bar.close - p * self.pip_size);
+            let sl = self.stop_loss_pips.map(|p| mid_close + p * self.pip_size);
+            let tp = self.take_profit_pips.map(|p| mid_close - p * self.pip_size);
             return Signal::Entry {
                 side: Side::Sell,
                 lots: self.lots,
@@ -237,7 +251,7 @@ pub fn evaluate<S: Strategy>(
             // Update equity/position based on signal
             match &signal {
                 Signal::Entry { side, lots, stop_loss, take_profit } => {
-                    let fill = bt_core::market_fill_price(bar.close, bar.close + 0.0001, *side, 0.0);
+                    let fill = bt_core::market_fill_price(bar.bid_close, bar.ask_close, *side, 0.0);
                     position = Some(bt_core::Position {
                         id: format!("sig_{}", bar.time_ms),
                         symbol: "SYM".into(),
@@ -254,7 +268,8 @@ pub fn evaluate<S: Strategy>(
                     if let Some(pos) = &position {
                         let pnl = bt_core::realized_pnl(
                             pos.entry,
-                            bar.close,
+                            bar.bid_close,
+                            bar.ask_close,
                             pos.side,
                             *lots,
                             pos.contract_size,
@@ -269,7 +284,7 @@ pub fn evaluate<S: Strategy>(
 
         let floating = position
             .as_ref()
-            .map(|p| bt_core::floating_pnl(p, bar.close))
+            .map(|p| bt_core::floating_pnl(p, bar.bid_close, bar.ask_close))
             .unwrap_or(0.0);
         equity = balance + floating;
     }
@@ -277,7 +292,7 @@ pub fn evaluate<S: Strategy>(
     signals
 }
 
-/// Compute EMA values for a bar series. Returns None for first (period-1) bars.
+/// Compute EMA values for a bar series using midpoint close. Returns None for first (period-1) bars.
 pub fn compute_ema(bars: &[Bar], period: usize) -> Vec<Option<f64>> {
     let n = bars.len();
     let mut result: Vec<Option<f64>> = vec![None; n];
@@ -287,12 +302,12 @@ pub fn compute_ema(bars: &[Bar], period: usize) -> Vec<Option<f64>> {
     let k = 2.0 / (period as f64 + 1.0);
     let mut sum = 0.0;
     for i in 0..period {
-        sum += bars[i].close;
+        sum += bars[i].mid_close();
     }
     result[period - 1] = Some(sum / period as f64);
     for i in period..n {
         let prev = result[i - 1].unwrap();
-        result[i] = Some(bars[i].close * k + prev * (1.0 - k));
+        result[i] = Some(bars[i].mid_close() * k + prev * (1.0 - k));
     }
     result
 }
@@ -305,8 +320,8 @@ mod tests {
     fn ema_cross_buy_signal() {
         let strat = EMACrossover::new(20, 50, 1.0, 0.0001);
         let bars = vec![
-            Bar { time_ms: 0, open: 1.0, high: 1.0, low: 1.0, close: 1.0000, volume: 10.0 },
-            Bar { time_ms: 1, open: 1.0, high: 1.01, low: 0.99, close: 1.0050, volume: 10.0 },
+            Bar { time_ms: 0, bid_open: 1.0, bid_high: 1.0, bid_low: 1.0, bid_close: 1.0000, ask_open: 1.0001, ask_high: 1.0001, ask_low: 1.0001, ask_close: 1.0001, volume: 10.0 },
+            Bar { time_ms: 1, bid_open: 1.0, bid_high: 1.01, bid_low: 0.99, bid_close: 1.0050, ask_open: 1.0001, ask_high: 1.0101, ask_low: 0.9901, ask_close: 1.0051, volume: 10.0 },
         ];
         let signals = evaluate(&strat, &bars, 10000.0, 10000.0);
         // Not enough history for meaningful cross, but shouldn't panic

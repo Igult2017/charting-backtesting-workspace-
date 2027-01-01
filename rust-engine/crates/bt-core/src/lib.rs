@@ -28,20 +28,57 @@ pub enum OrderType {
     Stop,
 }
 
-/// A single OHLC(V) bar. Times are UTC epoch milliseconds.
+/// A single OHLC(V) bar with bid/ask prices. Times are UTC epoch milliseconds.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct Bar {
     pub time_ms: i64,
-    pub open: f64,
-    pub high: f64,
-    pub low: f64,
-    pub close: f64,
+    /// Bid OHLC
+    pub bid_open: f64,
+    pub bid_high: f64,
+    pub bid_low: f64,
+    pub bid_close: f64,
+    /// Ask OHLC
+    pub ask_open: f64,
+    pub ask_high: f64,
+    pub ask_low: f64,
+    pub ask_close: f64,
     pub volume: f64,
 }
 
 impl Bar {
+    /// Midpoint price (bid + ask) / 2
+    pub fn mid(&self, bid: f64, ask: f64) -> f64 {
+        (bid + ask) / 2.0
+    }
+
+    /// Midpoint open
+    pub fn mid_open(&self) -> f64 {
+        self.mid(self.bid_open, self.ask_open)
+    }
+
+    /// Midpoint high
+    pub fn mid_high(&self) -> f64 {
+        self.mid(self.bid_high, self.ask_high)
+    }
+
+    /// Midpoint low
+    pub fn mid_low(&self) -> f64 {
+        self.mid(self.bid_low, self.ask_low)
+    }
+
+    /// Midpoint close
+    pub fn mid_close(&self) -> f64 {
+        self.mid(self.bid_close, self.ask_close)
+    }
+
+    /// Typical price (HLC/3) using midpoint prices
     pub fn typical_price(&self) -> f64 {
-        (self.high + self.low + self.close) / 3.0
+        (self.mid_high() + self.mid_low() + self.mid_close()) / 3.0
+    }
+
+    /// Spread at close
+    pub fn spread(&self) -> f64 {
+        self.ask_close - self.bid_close
     }
 }
 
@@ -111,13 +148,23 @@ pub enum BarOutcome {
 }
 
 /// Floating P&L for an open position at a given current price.
-pub fn floating_pnl(pos: &Position, current: f64) -> f64 {
+/// For long: uses bid (can sell at bid). For short: uses ask (can buy at ask).
+pub fn floating_pnl(pos: &Position, current_bid: f64, current_ask: f64) -> f64 {
+    let current = match pos.side {
+        Side::Buy => current_bid,
+        Side::Sell => current_ask,
+    };
     let diff = current - pos.entry;
     (diff * pos.side.sign() as f64) * pos.contract_size * pos.lots
 }
 
 /// Realized P&L for a closed trade.
-pub fn realized_pnl(entry: f64, exit: f64, side: Side, lots: f64, contract_size: f64) -> f64 {
+/// For long exit: uses bid. For short exit: uses ask.
+pub fn realized_pnl(entry: f64, exit_bid: f64, exit_ask: f64, side: Side, lots: f64, contract_size: f64) -> f64 {
+    let exit = match side {
+        Side::Buy => exit_bid,
+        Side::Sell => exit_ask,
+    };
     (exit - entry) * side.sign() as f64 * lots * contract_size
 }
 
@@ -138,7 +185,9 @@ pub fn lots_for_risk(account_risk: f64, stop_distance: f64, contract_size: f64) 
     }
 }
 
-/// Apply a bar to an open position to check SL/TP hits.
+/// Apply a bar to an open position to check SL/TP hits using bid/ask prices.
+/// Long SL hit on bid low, Long TP hit on bid high.
+/// Short SL hit on ask high, Short TP hit on ask low.
 /// Resolves intra-bar ambiguity deterministically:
 /// - Check open first (gap from previous close).
 /// - Then check which of high/low is closer to open (touched first approximation).
@@ -146,13 +195,13 @@ pub fn lots_for_risk(account_risk: f64, stop_distance: f64, contract_size: f64) 
 pub fn check_sl_tp(pos: &Position, bar: &Bar) -> BarOutcome {
     match pos.side {
         Side::Buy => {
-            // Long: SL below entry, TP above entry.
+            // Long: SL below entry (hit on bid low), TP above entry (hit on bid high).
             let sl = pos.stop_loss;
             let tp = pos.take_profit;
 
-            // Open gap check
+            // Open gap check - use bid open for long
             if let Some(sl_price) = sl {
-                if bar.open <= sl_price {
+                if bar.bid_open <= sl_price {
                     return BarOutcome::StopHit {
                         price: sl_price,
                         time_ms: bar.time_ms,
@@ -161,7 +210,7 @@ pub fn check_sl_tp(pos: &Position, bar: &Bar) -> BarOutcome {
                 }
             }
             if let Some(tp_price) = tp {
-                if bar.open >= tp_price {
+                if bar.bid_open >= tp_price {
                     return BarOutcome::TakeProfitHit {
                         price: tp_price,
                         time_ms: bar.time_ms,
@@ -170,9 +219,9 @@ pub fn check_sl_tp(pos: &Position, bar: &Bar) -> BarOutcome {
                 }
             }
 
-            // Long: SL hit on low, TP hit on high.
-            let sl_on_low = sl.map_or(false, |s| bar.low <= s);
-            let tp_on_high = tp.map_or(false, |t| bar.high >= t);
+            // Long: SL hit on bid low, TP hit on bid high.
+            let sl_on_low = sl.map_or(false, |s| bar.bid_low <= s);
+            let tp_on_high = tp.map_or(false, |t| bar.bid_high >= t);
 
             if sl_on_low && tp_on_high {
                 // Both touched - ambiguous without tick data
@@ -203,12 +252,12 @@ pub fn check_sl_tp(pos: &Position, bar: &Bar) -> BarOutcome {
             BarOutcome::Open
         }
         Side::Sell => {
-            // Short: SL above entry, TP below entry.
+            // Short: SL above entry (hit on ask high), TP below entry (hit on ask low).
             let sl = pos.stop_loss;
             let tp = pos.take_profit;
 
             if let Some(sl_price) = sl {
-                if bar.open >= sl_price {
+                if bar.ask_open >= sl_price {
                     return BarOutcome::StopHit {
                         price: sl_price,
                         time_ms: bar.time_ms,
@@ -217,7 +266,7 @@ pub fn check_sl_tp(pos: &Position, bar: &Bar) -> BarOutcome {
                 }
             }
             if let Some(tp_price) = tp {
-                if bar.open <= tp_price {
+                if bar.ask_open <= tp_price {
                     return BarOutcome::TakeProfitHit {
                         price: tp_price,
                         time_ms: bar.time_ms,
@@ -226,8 +275,8 @@ pub fn check_sl_tp(pos: &Position, bar: &Bar) -> BarOutcome {
                 }
             }
 
-            let sl_on_high = sl.map_or(false, |s| bar.high >= s);
-            let tp_on_low = tp.map_or(false, |t| bar.low <= t);
+            let sl_on_high = sl.map_or(false, |s| bar.ask_high >= s);
+            let tp_on_low = tp.map_or(false, |t| bar.ask_low <= t);
 
             if sl_on_high && tp_on_low {
                 return BarOutcome::StopHit {
@@ -273,6 +322,32 @@ pub struct EquityPoint {
     pub balance: f64,
     pub floating: f64,
     pub drawdown_pct: f64,
+}
+
+/// News event for chart display.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct NewsEvent {
+    pub ts_utc_ms: i64,
+    pub currency: String,
+    pub impact: String, // "High", "Medium", "Low"
+    pub title: String,
+    pub description: String,
+    pub actual: String,
+    pub forecast: String,
+    pub previous: String,
+    pub source: String,
+}
+
+impl NewsEvent {
+    /// Returns color for impact level
+    pub fn impact_color(&self) -> &str {
+        match self.impact.to_lowercase().as_str() {
+            "high" => "#ef4444",   // red
+            "medium" => "#f97316", // orange
+            "low" => "#eab308",    // yellow
+            _ => "#6b7280",        // gray
+        }
+    }
 }
 
 /// Running equity tracker with correct max-drawdown computation.
@@ -348,10 +423,14 @@ mod tests {
         };
         let bar = Bar {
             time_ms: 1,
-            open: 1.0840,
-            high: 1.0860,
-            low: 1.0790,
-            close: 1.0830,
+            bid_open: 1.0840,
+            bid_high: 1.0860,
+            bid_low: 1.0790,
+            bid_close: 1.0830,
+            ask_open: 1.0841,
+            ask_high: 1.0861,
+            ask_low: 1.0791,
+            ask_close: 1.0831,
             volume: 100.0,
         };
         matches!(check_sl_tp(&pos, &bar), BarOutcome::StopHit { .. });
@@ -370,8 +449,8 @@ mod tests {
             open_time_ms: 0,
             contract_size: 100000.0,
         };
-        assert!(floating_pnl(&pos, 1.0900) > 0.0);
-        assert!(floating_pnl(&pos, 1.0700) < 0.0);
+        assert!(floating_pnl(&pos, 1.0900, 1.0901) > 0.0);
+        assert!(floating_pnl(&pos, 1.0700, 1.0701) < 0.0);
     }
 
     #[test]
@@ -406,10 +485,14 @@ mod tests {
         // Bar touches both SL low and TP high -> ambiguous, deterministic SL first
         let bar = Bar {
             time_ms: 1,
-            open: 1.0850,
-            high: 1.0910,
-            low: 1.0790,
-            close: 1.0850,
+            bid_open: 1.0850,
+            bid_high: 1.0910,
+            bid_low: 1.0790,
+            bid_close: 1.0850,
+            ask_open: 1.0851,
+            ask_high: 1.0911,
+            ask_low: 1.0791,
+            ask_close: 1.0851,
             volume: 100.0,
         };
         match check_sl_tp(&pos, &bar) {
@@ -418,5 +501,49 @@ mod tests {
             }
             _ => panic!("expected StopHit"),
         }
+    }
+
+    #[test]
+    fn short_sl_tp_hit() {
+        let pos = Position {
+            id: "1".into(),
+            symbol: "EURUSD".into(),
+            side: Side::Sell,
+            lots: 1.0,
+            entry: 1.0850,
+            stop_loss: Some(1.0900),
+            take_profit: Some(1.0800),
+            open_time_ms: 0,
+            contract_size: 100000.0,
+        };
+        // Short: SL hit on ask high, TP hit on ask low
+        let bar = Bar {
+            time_ms: 1,
+            bid_open: 1.0840,
+            bid_high: 1.0860,
+            bid_low: 1.0790,
+            bid_close: 1.0830,
+            ask_open: 1.0841,
+            ask_high: 1.0911,
+            ask_low: 1.0791,
+            ask_close: 1.0831,
+            volume: 100.0,
+        };
+        // ask_high (1.0911) >= SL (1.0900) -> StopHit
+        match check_sl_tp(&pos, &bar) {
+            BarOutcome::StopHit { .. } => {}
+            _ => panic!("expected StopHit for short SL"),
+        }
+    }
+
+    #[test]
+    fn realized_pnl_bid_ask() {
+        // Long: exit at bid
+        let pnl_long = realized_pnl(1.0800, 1.0850, 1.0851, Side::Buy, 1.0, 100000.0);
+        assert!((pnl_long - 500.0).abs() < 0.01);
+
+        // Short: exit at ask (using same price for bid/ask to avoid spread)
+        let pnl_short = realized_pnl(1.0850, 1.0800, 1.0800, Side::Sell, 1.0, 100000.0);
+        assert!((pnl_short - 500.0).abs() < 0.01);
     }
 }

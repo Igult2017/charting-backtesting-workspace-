@@ -88,7 +88,7 @@ impl Engine {
     }
 
     /// Close a position partially or fully.
-    pub fn close_position(&mut self, symbol: &str, lots: f64, exit_price: f64, time_ms: i64) {
+    pub fn close_position(&mut self, symbol: &str, lots: f64, exit_bid: f64, exit_ask: f64, time_ms: i64) {
         let positions = self.positions.get_mut(symbol);
         let Some(pos_list) = positions else { return };
         let mut remaining = lots;
@@ -99,7 +99,7 @@ impl Engine {
             pos.lots -= close_lots;
             remaining -= close_lots;
 
-            let pnl = bt_core::realized_pnl(pos.entry, exit_price, pos.side, close_lots, pos.contract_size);
+            let pnl = bt_core::realized_pnl(pos.entry, exit_bid, exit_ask, pos.side, close_lots, pos.contract_size);
             let commission = close_lots * self.commission_per_lot;
             let net_pnl = pnl - commission;
 
@@ -111,7 +111,7 @@ impl Engine {
                 symbol: symbol.into(),
                 side: pos.side,
                 entry: pos.entry,
-                exit: exit_price,
+                exit: match pos.side { Side::Buy => exit_bid, Side::Sell => exit_ask },
                 lots: close_lots,
                 pnl: net_pnl,
                 r_multiple: if let Some(risk) = bt_core::risk_amount(pos) {
@@ -153,7 +153,7 @@ impl Engine {
         // Close in reverse order to preserve indices
         for (i, price) in to_close.into_iter().rev() {
             let pos = pos_list.remove(i);
-            let pnl = bt_core::realized_pnl(pos.entry, price, pos.side, pos.lots, pos.contract_size);
+            let pnl = bt_core::realized_pnl(pos.entry, price, price, pos.side, pos.lots, pos.contract_size);
             let commission = pos.lots * self.commission_per_lot;
             let net_pnl = pnl - commission;
 
@@ -177,7 +177,7 @@ impl Engine {
         }
 
         // Record floating equity for remaining positions
-        let floating: f64 = pos_list.iter().map(|p| bt_core::floating_pnl(p, bar.close)).sum();
+        let floating: f64 = pos_list.iter().map(|p| bt_core::floating_pnl(p, bar.bid_close, bar.ask_close)).sum();
         let cur_balance = self.equity_tracker.points.last().map_or(0.0, |p| p.balance);
         self.equity_tracker.record(bar.time_ms, cur_balance, floating);
 
@@ -202,8 +202,6 @@ pub fn run_strategy<S: Strategy>(
     symbol: &str,
     strategy: &S,
     bars: &[Bar],
-    bid: f64,
-    ask: f64,
 ) {
     // Strategy provides its own EMA periods
     let fast_period = strategy.fast_period();
@@ -218,13 +216,14 @@ pub fn run_strategy<S: Strategy>(
 
     for i in 0..bars.len() {
         let bar = &bars[i];
-        let open = bar.open;
+        let mid_open = bar.mid_open();
 
         // === STEP 1: Fill pending entry from previous bar at THIS bar's open ===
         if let Some((side, lots)) = pending_entry.take() {
-            let fill_price = if side == Side::Buy { open + engine.slippage } else { open - engine.slippage };
+            // Use bid/ask at this bar's open for fill
+            let fill_price = bt_core::market_fill_price(bar.bid_open, bar.ask_open, side, engine.slippage);
             let id = format!("strat_{}_{}", symbol, bar.time_ms);
-            engine.place_market(&id, symbol, side, lots, bid, ask);
+            engine.place_market(&id, symbol, side, lots, bar.bid_open, bar.ask_open);
             // Apply SL/TP to the just-opened position
             if let Some(pos_list) = engine.positions.get_mut(symbol) {
                 if let Some(last) = pos_list.last_mut() {
@@ -239,8 +238,6 @@ pub fn run_strategy<S: Strategy>(
                     last.take_profit = take_profit;
                 }
             }
-            // Commission on entry deducted at next bar's close via equity tracker
-            // (we record it at this bar's close below)
         }
 
         // === STEP 2: Check SL/TP on open positions using THIS bar's high/low ===
@@ -251,8 +248,8 @@ pub fn run_strategy<S: Strategy>(
             if let Some(pos_list) = engine.positions.get_mut(symbol) {
                 if !pos_list.is_empty() {
                     let exiting_pos = pos_list[0].clone();
-                    let fill_price = open;
-                    let pnl = bt_core::realized_pnl(exiting_pos.entry, fill_price, exiting_pos.side, exiting_pos.lots, exiting_pos.contract_size);
+                    let fill_price = mid_open;
+                    let pnl = bt_core::realized_pnl(exiting_pos.entry, fill_price, fill_price, exiting_pos.side, exiting_pos.lots, exiting_pos.contract_size);
                     let commission = exiting_pos.lots * engine.commission_per_lot;
                     let net_pnl = pnl - commission;
 
@@ -299,7 +296,6 @@ pub fn run_strategy<S: Strategy>(
                 // Don't stack positions if one is already open
                 if engine.positions.get(symbol).map_or(true, |v| v.is_empty()) {
                     pending_entry = Some((side, lots));
-                    // SL/TP pips are read from strategy at fill time (next bar open)
                 }
             }
             bt_strategy::Signal::Exit { lots: _ } => {
@@ -310,14 +306,14 @@ pub fn run_strategy<S: Strategy>(
 
         // === STEP 5: Record equity ===
         let floating: f64 = engine.positions.get(symbol).map_or(0.0, |pos_list| {
-            pos_list.iter().map(|p| bt_core::floating_pnl(p, bar.close)).sum()
+            pos_list.iter().map(|p| bt_core::floating_pnl(p, bar.bid_close, bar.ask_close)).sum()
         });
         let cur_balance = engine.equity_tracker.points.last().map_or(0.0, |p| p.balance);
         engine.equity_tracker.record(bar.time_ms, cur_balance, floating);
     }
 }
 
-/// Compute EMA values for a bar series. Returns None for first (period-1) bars.
+/// Compute EMA values for a bar series using midpoint close. Returns None for first (period-1) bars.
 fn compute_ema(bars: &[Bar], period: usize) -> Vec<Option<f64>> {
     let n = bars.len();
     let mut result: Vec<Option<f64>> = vec![None; n];
@@ -327,12 +323,12 @@ fn compute_ema(bars: &[Bar], period: usize) -> Vec<Option<f64>> {
     let k = 2.0 / (period as f64 + 1.0);
     let mut sum = 0.0;
     for i in 0..period {
-        sum += bars[i].close;
+        sum += bars[i].mid_close();
     }
     result[period - 1] = Some(sum / period as f64);
     for i in period..n {
         let prev = result[i - 1].unwrap();
-        result[i] = Some(bars[i].close * k + prev * (1.0 - k));
+        result[i] = Some(bars[i].mid_close() * k + prev * (1.0 - k));
     }
     result
 }
@@ -355,19 +351,19 @@ pub struct SweepResult {
 pub fn sweep<S: Strategy + Clone>(
     bars: &[Bar],
     symbol: &str,
-    bid: f64,
-    ask: f64,
     params: Vec<(String, S)>,
 ) -> Vec<SweepResult> {
     params
         .into_par_iter()
         .map(|(tag, strategy)| {
             let mut engine = Engine::new(10000.0);
-            run_strategy(&mut engine, symbol, &strategy, bars, bid, ask);
-            let final_close = bars.last().map(|b| b.close).unwrap_or(0.0);
+            run_strategy(&mut engine, symbol, &strategy, bars);
+            let final_bar = bars.last().expect("no bars");
+            let final_bid = final_bar.bid_close;
+            let final_ask = final_bar.ask_close;
             // Finalize open positions
             for pos in engine.positions.values().flatten().cloned().collect::<Vec<_>>() {
-                let pnl = bt_core::realized_pnl(pos.entry, final_close, pos.side, pos.lots, pos.contract_size);
+                let pnl = bt_core::realized_pnl(pos.entry, final_bid, final_ask, pos.side, pos.lots, pos.contract_size);
                 let commission = pos.lots * engine.commission_per_lot;
                 let net_pnl = pnl - commission;
                 let cur_balance = engine.equity_tracker.points.last().map_or(0.0, |p| p.balance);
@@ -377,7 +373,7 @@ pub fn sweep<S: Strategy + Clone>(
                     symbol: symbol.into(),
                     side: pos.side,
                     entry: pos.entry,
-                    exit: final_close,
+                    exit: match pos.side { Side::Buy => final_bid, Side::Sell => final_ask },
                     lots: pos.lots,
                     pnl: net_pnl,
                     r_multiple: if let Some(risk) = bt_core::risk_amount(&pos) {
@@ -424,10 +420,14 @@ mod tests {
 
         let bar = Bar {
             time_ms: 1,
-            open: 1.0800,
-            high: 1.0900,
-            low: 1.0700,
-            close: 1.0850,
+            bid_open: 1.0800,
+            bid_high: 1.0900,
+            bid_low: 1.0700,
+            bid_close: 1.0850,
+            ask_open: 1.0801,
+            ask_high: 1.0901,
+            ask_low: 1.0701,
+            ask_close: 1.0851,
             volume: 100.0,
         };
         let closed = engine.apply_bar("EURUSD", &bar);
@@ -450,10 +450,14 @@ mod tests {
 
         let bar = Bar {
             time_ms: 1,
-            open: 1.0800,
-            high: 1.0900,
-            low: 1.0700,
-            close: 1.0850,
+            bid_open: 1.0800,
+            bid_high: 1.0900,
+            bid_low: 1.0700,
+            bid_close: 1.0850,
+            ask_open: 1.0801,
+            ask_high: 1.0901,
+            ask_low: 1.0701,
+            ask_close: 1.0851,
             volume: 100.0,
         };
         // Low touches SL (1.0750) -> StopHit
@@ -467,8 +471,22 @@ mod tests {
         let mut engine = Engine::new(10000.0);
         engine.place_market("o1", "EURUSD", Side::Buy, 1.0, 1.0000, 1.0001);
         // Manually close at profit
-        engine.close_position("EURUSD", 1.0, 1.0100, 1);
+        engine.close_position("EURUSD", 1.0, 1.0100, 1.0101, 1);
         // Now equity went up, drawdown should be 0
         assert!(engine.max_drawdown_pct() < 1.0);
+    }
+
+    #[test]
+    fn run_strategy_basic() {
+        let bars = vec![
+            Bar { time_ms: 0, bid_open: 1.0, bid_high: 1.0, bid_low: 1.0, bid_close: 1.0, ask_open: 1.0001, ask_high: 1.0001, ask_low: 1.0001, ask_close: 1.0001, volume: 10.0 },
+            Bar { time_ms: 1, bid_open: 1.0, bid_high: 1.01, bid_low: 0.99, bid_close: 1.0050, ask_open: 1.0001, ask_high: 1.0101, ask_low: 0.9901, ask_close: 1.0051, volume: 10.0 },
+            Bar { time_ms: 2, bid_open: 1.0050, bid_high: 1.01, bid_low: 1.0, bid_close: 1.0080, ask_open: 1.0051, ask_high: 1.0101, ask_low: 1.0001, ask_close: 1.0081, volume: 10.0 },
+        ];
+        let mut engine = Engine::new(10000.0);
+        let strat = bt_strategy::EMACrossover::new(2, 3, 1.0, 0.0001).with_stops(50.0, 100.0);
+        run_strategy(&mut engine, "TEST", &strat, &bars);
+        // Should run without panic
+        assert!(engine.trades.len() >= 0);
     }
 }

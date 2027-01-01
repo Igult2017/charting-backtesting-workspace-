@@ -1,15 +1,8 @@
 import { useEffect, useRef, useState, useImperativeHandle, forwardRef } from 'react';
 import { VelaWorkspace, type VelaWorkspaceOptions } from '@luxalgo/vela/workspace';
 import { DARK_THEME, LIGHT_THEME } from '@luxalgo/vela';
-
-interface BarData {
-  time: number;
-  open: number;
-  high: number;
-  low: number;
-  close: number;
-  volume: number;
-}
+import { getImpactColor } from '../data/news';
+import type { BarData, NewsEventData } from './chartTypes';
 
 interface VelaChartHandle {
   getBars: () => BarData[];
@@ -18,6 +11,7 @@ interface VelaChartHandle {
   undo: () => void;
   redo: () => void;
   deleteSelected: () => void;
+  setNewsEvents: (events: NewsEventData[]) => void;
   _workspace: any;
 }
 
@@ -34,6 +28,7 @@ interface VelaChartProps {
   _startTime?: number;
   equityData?: { time: number; equity: number; drawdown?: number }[];
   theme?: 'dark' | 'light';
+  newsEvents?: NewsEventData[];
   onReady?: (workspace: any) => void;
 }
 
@@ -46,6 +41,7 @@ const VelaChart = forwardRef<VelaChartHandle, VelaChartProps>(({
   _startTime,
   equityData,
   theme = 'dark',
+  newsEvents = [],
   onReady,
 }, ref) => {
   void _onReplayAction;
@@ -101,8 +97,58 @@ const VelaChart = forwardRef<VelaChartHandle, VelaChartProps>(({
         if (cell && cell.chart) cell.chart.deleteSelected();
       }
     },
+    setNewsEvents: (events: NewsEventData[]) => {
+      const ws = workspaceRef.current;
+      if (ws) {
+        const cell = ws.cell('main');
+        if (cell && cell.chart) {
+          addNewsMarkers(cell.chart, events);
+        }
+      }
+    },
     _workspace: null,
   }), []);
+
+  // Add news markers to the chart
+  const addNewsMarkers = (chart: any, events: NewsEventData[]) => {
+    try {
+      // Remove existing news markers
+      if (chart._newsMarkers) {
+        chart._newsMarkers.forEach((marker: any) => {
+          try { chart.removeMarker(marker); } catch {}
+        });
+      }
+      chart._newsMarkers = [];
+
+      // Add new markers
+      events.forEach(event => {
+        try {
+          const marker = chart.addMarker({
+            time: event.ts_utc_ms,
+            position: 'belowBar',
+            color: getImpactColor(event.impact),
+            shape: 'flag',
+            text: event.impact.charAt(0), // H, M, L
+            tooltip: [
+              `<strong>${event.title}</strong>`,
+              `<span style="color: ${getImpactColor(event.impact)}">Impact: ${event.impact}</span>`,
+              `Currency: ${event.currency}`,
+              `Time: ${new Date(event.ts_utc_ms).toISOString()}`,
+              `Actual: ${event.actual}`,
+              `Forecast: ${event.forecast}`,
+              `Previous: ${event.previous}`,
+              `Source: ${event.source}`
+            ].join('<br/>')
+          });
+          if (marker) chart._newsMarkers.push(marker);
+        } catch (e) {
+          console.warn('Failed to add news marker:', e);
+        }
+      });
+    } catch (e) {
+      console.warn('Error adding news markers:', e);
+    }
+  };
 
   useEffect(() => {
     if (!containerRef.current || isMounted) return;
@@ -113,68 +159,76 @@ const VelaChart = forwardRef<VelaChartHandle, VelaChartProps>(({
     let ws: any = null;
     try {
       const options: VelaWorkspaceOptions = {
-      layout: false,
-      theme: theme === 'dark' ? DARK_THEME : LIGHT_THEME,
-      symbol: 'BTCUSD',
-      timeframe: '1h',
-      priceStyle: 'candles',
-      defaultLanguage: 'en',
-      currentPriceLine: true,
-      logScale: false,
-      animations: { zoom: true, pan: true, autoscale: true, intro: true },
-      glow: 0.3,
-      upColor: '#26a69a',
-      downColor: '#ef5350',
-      settings: { hidden: [] },
-      priceAxis: { ticks: null },
-      freePan: true,
-      maxDevicePixelRatio: 2,
-      webglAntialias: 'auto',
-      drawingToolbar: true,
-      indicatorPicker: true,
-      sidebar: true,
-      bottombar: true,
-      cells: {
-        main: {
-          symbol: 'BTCUSD',
-          timeframe: '1h',
-          priceStyle: 'candles',
-          bars: 500,
-          data: activeBars.map(b => ({
-            time: b.time,
-            open: b.open,
-            high: b.high,
-            low: b.low,
-            close: b.close,
-            volume: b.volume,
-          })),
+        layout: false,
+        theme: theme === 'dark' ? DARK_THEME : LIGHT_THEME,
+        symbol: 'BTCUSD',
+        timeframe: '1h',
+        priceStyle: 'candles',
+        defaultLanguage: 'en',
+        currentPriceLine: true,
+        logScale: false,
+        animations: { zoom: true, pan: true, autoscale: true, intro: true },
+        glow: 0.3,
+        upColor: '#26a69a',
+        downColor: '#ef5350',
+        settings: { hidden: [] },
+        priceAxis: { ticks: null },
+        freePan: true,
+        maxDevicePixelRatio: 2,
+        webglAntialias: 'auto',
+        drawingToolbar: true,
+        indicatorPicker: true,
+        sidebar: true,
+        bottombar: true,
+        cells: {
+          main: {
+            symbol: 'BTCUSD',
+            timeframe: '1h',
+            priceStyle: 'candles',
+            bars: 500,
+            data: activeBars.map(b => ({
+              time: b.time,
+              open: b.open,
+              high: b.high,
+              low: b.low,
+              close: b.close,
+              volume: b.volume,
+            })),
+          },
         },
-      },
-    };
+      };
 
-    ws = new VelaWorkspace(containerRef.current!, options);
-    workspaceRef.current = ws;
-    setIsMounted(true);
+      ws = new VelaWorkspace(containerRef.current!, options);
+      workspaceRef.current = ws;
+      setIsMounted(true);
 
-    ws.on('state:changed', () => {
-      // State changed - could persist if needed
-    });
+      // Add news markers after workspace is ready
+      if (newsEvents.length > 0) {
+        const cell = ws.cell('main');
+        if (cell && cell.chart) {
+          addNewsMarkers(cell.chart, newsEvents);
+        }
+      }
 
-    onReady?.(ws);
-  } catch (error) {
-    console.error('VelaWorkspace initialization failed:', error);
-    setError(error instanceof Error ? error.message : 'Unknown error');
-    setIsMounted(false);
-  }
+      ws.on('state:changed', () => {
+        // State changed - could persist if needed
+      });
 
-  return () => {
-    if (ws) {
-      ws.destroy();
-      workspaceRef.current = null;
+      onReady?.(ws);
+    } catch (error) {
+      console.error('VelaWorkspace initialization failed:', error);
+      setError(error instanceof Error ? error.message : 'Unknown error');
       setIsMounted(false);
     }
-  };
-  }, [isMounted, barsToUse, theme]);
+
+    return () => {
+      if (ws) {
+        ws.destroy();
+        workspaceRef.current = null;
+        setIsMounted(false);
+      }
+    };
+  }, [isMounted, barsToUse, theme, newsEvents]);
 
   useEffect(() => {
     const ws = workspaceRef.current;
@@ -217,6 +271,19 @@ const VelaChart = forwardRef<VelaChartHandle, VelaChartProps>(({
     }
   }, [equityData]);
 
+  // Update news markers when they change
+  useEffect(() => {
+    const ws = workspaceRef.current;
+    if (!ws || !isMounted) return;
+
+    const cell = ws.cell('main');
+    if (!cell || !cell.chart) return;
+
+    if (newsEvents.length > 0) {
+      addNewsMarkers(cell.chart, newsEvents);
+    }
+  }, [newsEvents, isMounted]);
+
   return (
     <div
       ref={containerRef}
@@ -239,4 +306,4 @@ const VelaChart = forwardRef<VelaChartHandle, VelaChartProps>(({
 
 VelaChart.displayName = 'VelaChart';
 
-export { VelaChart, type VelaChartHandle };
+export { VelaChart, type VelaChartHandle, type NewsEventData, type BarData };

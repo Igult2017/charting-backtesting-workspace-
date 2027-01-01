@@ -1,22 +1,15 @@
 import { useEffect, useRef, useState, useImperativeHandle, forwardRef, useCallback } from 'react';
 import { VelaWorkspace as VelaWorkspaceClass, type VelaWorkspaceOptions } from '@luxalgo/vela/workspace';
 import { DARK_THEME, LIGHT_THEME, registerWidgetAction } from '@luxalgo/vela';
-
-interface BarData {
-  time: number;
-  open: number;
-  high: number;
-  low: number;
-  close: number;
-  volume: number;
-}
+import { getImpactColor } from '../data/news';
+import type { BarData, NewsEventData } from './chartTypes';
 
 interface CellConfig {
   id: string;
   timeframe: string;
   title?: string;
-  symbol?: string; // Override symbol for this cell (for correlation)
-  useSecondarySymbol?: boolean; // Use secondary symbol from props
+  symbol?: string;
+  useSecondarySymbol?: boolean;
 }
 
 interface LayoutPreset {
@@ -54,7 +47,6 @@ const LAYOUT_PRESETS: LayoutPreset[] = [
     { id: 'cell3', timeframe: '15m', title: '15m' },
     { id: 'cell4', timeframe: '5m', title: '5m' },
   ]},
-  // Correlation presets
   { id: 'correlation-2', name: 'Correlation 2-Pair (Same TF)', layout: '2x1', cells: [
     { id: 'main', timeframe: '15m', title: 'Primary', symbol: 'EURUSD' },
     { id: 'cell2', timeframe: '15m', title: 'Secondary', useSecondarySymbol: true },
@@ -68,7 +60,6 @@ const LAYOUT_PRESETS: LayoutPreset[] = [
 ];
 
 const TF_MS: Record<string, number> = {
-  // Minutes
   '1m': 60 * 1000,
   '2m': 2 * 60 * 1000,
   '3m': 3 * 60 * 1000,
@@ -79,7 +70,6 @@ const TF_MS: Record<string, number> = {
   '20m': 20 * 60 * 1000,
   '30m': 30 * 60 * 1000,
   '45m': 45 * 60 * 1000,
-  // Hours
   '1H': 60 * 60 * 1000,
   '2H': 2 * 60 * 60 * 1000,
   '3H': 3 * 60 * 60 * 1000,
@@ -87,7 +77,6 @@ const TF_MS: Record<string, number> = {
   '6H': 6 * 60 * 60 * 1000,
   '8H': 8 * 60 * 60 * 1000,
   '12H': 12 * 60 * 60 * 1000,
-  // Days/Weeks/Months
   '1D': 24 * 60 * 60 * 1000,
   '2D': 2 * 24 * 60 * 60 * 1000,
   '3D': 3 * 24 * 60 * 60 * 1000,
@@ -115,12 +104,6 @@ function resampleBars(bars: BarData[], baseTf: string, targetTf: string): BarDat
   return resampled;
 }
 
-interface BarData {
-  time: number; open: number; high: number; low: number; close: number; volume: number;
-}
-interface CellConfig { id: string; timeframe: string; title?: string; }
-interface LayoutPreset { id: string; name: string; cells: CellConfig[]; layout: string; }
-
 interface VelaWorkspaceHandle {
   getBars: () => BarData[];
   getCellBars: (cellId: string) => BarData[] | null;
@@ -132,6 +115,8 @@ interface VelaWorkspaceHandle {
   getLayoutPresets: () => LayoutPreset[];
   showResults: (results: BacktestResults | null) => void;
   showRiskSettings: () => void;
+  setNewsEvents: (events: NewsEventData[]) => void;
+  setNewsFilter: (impacts: ('High' | 'Medium' | 'Low')[]) => void;
   replay: {
     play: (fromIndex?: number, intervalMs?: number) => Promise<void>;
     pause: () => void;
@@ -158,7 +143,7 @@ interface VelaWorkspaceProps {
   importedBars: BarData[];
   dataSource: 'synthetic' | 'csv';
   symbol: string;
-  secondarySymbol?: string; // For correlation layouts
+  secondarySymbol?: string;
   timeframe: string;
   theme?: 'dark' | 'light';
   layout?: string;
@@ -167,12 +152,14 @@ interface VelaWorkspaceProps {
   onReplayClick?: () => void;
   onResultsClick?: (results: BacktestResults | null) => void;
   onRiskSettingsClick?: () => void;
+  newsEvents?: NewsEventData[];
 }
 
 const VelaWorkspace = forwardRef<VelaWorkspaceHandle, VelaWorkspaceProps>(({
   bars, importedBars, dataSource, symbol, secondarySymbol, timeframe: baseTimeframe = '5m',
   theme = 'dark', layout: layoutId = 'single',
   onReady, onReplayChange, onReplayClick, onResultsClick, onRiskSettingsClick,
+  newsEvents = [],
 }, ref) => {
   const containerRef = useRef<HTMLDivElement>(null);
   const workspaceRef = useRef<any>(null);
@@ -188,6 +175,8 @@ const VelaWorkspace = forwardRef<VelaWorkspaceHandle, VelaWorkspaceProps>(({
   const cellBarsRef = useRef<Map<string, BarData[]>>(new Map());
   const resultsRef = useRef<BacktestResults | null>(null);
   const riskSettingsOpenRef = useRef(false);
+  const newsEventsRef = useRef(newsEvents);
+  const newsFilterRef = useRef<('High' | 'Medium' | 'Low')[]>(['High', 'Medium', 'Low']);
 
   useEffect(() => {
     onReplayClickRef.current = onReplayClick;
@@ -195,14 +184,57 @@ const VelaWorkspace = forwardRef<VelaWorkspaceHandle, VelaWorkspaceProps>(({
     onRiskSettingsClickRef.current = onRiskSettingsClick;
   }, [onReplayClick, onResultsClick, onRiskSettingsClick]);
 
+  useEffect(() => {
+    newsEventsRef.current = newsEvents;
+  }, [newsEvents]);
+
   const getLayoutPreset = useCallback((id: string): LayoutPreset | undefined => LAYOUT_PRESETS.find(p => p.id === id), []);
+
+  const addNewsMarkersToChart = useCallback((chart: any, events: NewsEventData[]) => {
+    try {
+      if (chart._newsMarkers) {
+        chart._newsMarkers.forEach((marker: any) => {
+          try { chart.removeMarker(marker); } catch {}
+        });
+      }
+      chart._newsMarkers = [];
+
+      const filteredEvents = events.filter(e => newsFilterRef.current.includes(e.impact));
+      
+      filteredEvents.forEach(event => {
+        try {
+          const marker = chart.addMarker({
+            time: event.ts_utc_ms,
+            position: 'belowBar',
+            color: getImpactColor(event.impact),
+            shape: 'flag',
+            text: event.impact.charAt(0),
+            tooltip: [
+              `<strong>${event.title}</strong>`,
+              `<span style="color: ${getImpactColor(event.impact)}">Impact: ${event.impact}</span>`,
+              `Currency: ${event.currency}`,
+              `Time: ${new Date(event.ts_utc_ms).toISOString()}`,
+              `Actual: ${event.actual}`,
+              `Forecast: ${event.forecast}`,
+              `Previous: ${event.previous}`,
+              `Source: ${event.source}`
+            ].join('<br/>')
+          });
+          if (marker) chart._newsMarkers.push(marker);
+        } catch (e) {
+          console.warn('Failed to add news marker:', e);
+        }
+      });
+    } catch (e) {
+      console.warn('Error adding news markers:', e);
+    }
+  }, []);
 
   const buildCellData = useCallback((): Record<string, any> => {
     const preset = getLayoutPreset(currentLayoutRef.current);
     if (!preset) return { main: { data: [] } };
     const cells: Record<string, any> = {};
     for (const cellConfig of preset.cells) {
-      // Determine which symbol to use for this cell
       let cellSymbol = symbol;
       if (cellConfig.useSecondarySymbol && secondarySymbol) {
         cellSymbol = secondarySymbol;
@@ -226,7 +258,7 @@ const VelaWorkspace = forwardRef<VelaWorkspaceHandle, VelaWorkspaceProps>(({
     const preset = getLayoutPreset(currentLayoutRef.current);
     if (!preset) throw new Error(`Unknown layout: ${currentLayoutRef.current}`);
     return {
-layout: preset.layout,
+      layout: preset.layout,
       theme: { ...(theme === 'dark' ? DARK_THEME : LIGHT_THEME), fontFamily: 'Jost, sans-serif' },
       symbol, timeframe: baseTimeframe, priceStyle: 'candles', defaultLanguage: 'en',
       currentPriceLine: true, logScale: false,
@@ -265,6 +297,36 @@ layout: preset.layout,
     getLayoutPresets: () => LAYOUT_PRESETS,
     showResults: (results: BacktestResults | null) => { resultsRef.current = results; onResultsClickRef.current?.(results); },
     showRiskSettings: () => { riskSettingsOpenRef.current = true; onRiskSettingsClickRef.current?.(); },
+    setNewsEvents: (events: NewsEventData[]) => {
+      newsEventsRef.current = events;
+      const ws = workspaceRef.current;
+      if (ws) {
+        const preset = getLayoutPreset(currentLayoutRef.current);
+        if (preset) {
+          for (const cellConfig of preset.cells) {
+            const cell = ws.cell(cellConfig.id);
+            if (cell && cell.chart) {
+              addNewsMarkersToChart(cell.chart, events);
+            }
+          }
+        }
+      }
+    },
+    setNewsFilter: (impacts: ('High' | 'Medium' | 'Low')[]) => {
+      newsFilterRef.current = impacts;
+      const ws = workspaceRef.current;
+      if (ws) {
+        const preset = getLayoutPreset(currentLayoutRef.current);
+        if (preset) {
+          for (const cellConfig of preset.cells) {
+            const cell = ws.cell(cellConfig.id);
+            if (cell && cell.chart) {
+              addNewsMarkersToChart(cell.chart, newsEventsRef.current);
+            }
+          }
+        }
+      }
+    },
     replay: {
       play: async (fromIndex?: number, intervalMs?: number) => {
         const ws = workspaceRef.current; if (!ws) return;
@@ -283,7 +345,7 @@ layout: preset.layout,
       isPlaying: () => { const ws = workspaceRef.current; if (!ws) return false; const cell = ws.cell('main'); if (cell) return cell.chart.replay.state?.isPlaying ?? false; return false; },
     },
     _workspace: null,
-  }), [getLayoutPreset, baseTimeframe, symbol, theme, barsToUse]);
+  }), [getLayoutPreset, baseTimeframe, symbol, theme, barsToUse, addNewsMarkersToChart]);
 
   const initWorkspace = useCallback(() => {
     if (mountedRef.current || !containerRef.current) return;
@@ -339,10 +401,21 @@ layout: preset.layout,
           cell.chart.on('replay:step', stepHandler); cell.chart.on('replay:end', endHandler);
         }
       }
+
+      // Add initial news markers
+      if (newsEvents.length > 0) {
+        for (const cellConfig of preset?.cells ?? []) {
+          const cell = ws.cell(cellConfig.id);
+          if (cell && cell.chart) {
+            addNewsMarkersToChart(cell.chart, newsEvents);
+          }
+        }
+      }
+
       ws.on('state:changed', () => {}); onReady?.(ws);
     } catch (error) { console.error('VelaWorkspace init failed:', error); setError(error instanceof Error ? error.message : 'Unknown error'); setIsMounted(false); }
     return cleanup;
-  }, [getLayoutPreset, baseTimeframe, symbol, theme, barsToUse]);
+  }, [getLayoutPreset, baseTimeframe, symbol, theme, barsToUse, newsEvents, addNewsMarkersToChart]);
 
   useEffect(() => { if (mountedRef.current || !containerRef.current) return; if (barsToUse.length === 0) return; initWorkspace(); return () => {}; }, [initWorkspace]);
 
@@ -369,4 +442,4 @@ layout: preset.layout,
 });
 
 VelaWorkspace.displayName = 'VelaWorkspace';
-export { VelaWorkspace, type VelaWorkspaceHandle, LAYOUT_PRESETS, type LayoutPreset, type CellConfig, type BarData, type BacktestResults };
+export { VelaWorkspace, type VelaWorkspaceHandle, LAYOUT_PRESETS, type LayoutPreset, type CellConfig, type BarData, type BacktestResults, type NewsEventData };

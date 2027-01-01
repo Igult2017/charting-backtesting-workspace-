@@ -15,21 +15,19 @@ use axum::{
     http::StatusCode,
 };
 use bt_core::Bar;
-use bt_engine::{Engine, SweepResult, run_strategy};
+use bt_engine::{Engine, run_strategy};
 use bt_strategy::EMACrossover;
 use chrono::{DateTime, Utc};
 use serde::{Deserialize, Serialize};
 use serde_json::json;
-use sqlx::{PgPool, FromRow};
-use std::collections::HashMap;
-use std::str::FromStr;
+use sqlx::PgPool;
 use std::sync::Arc;
 use tower_http::cors::{CorsLayer, Any};
 use tower_http::trace::TraceLayer;
 use uuid::Uuid;
 use tokio::net::TcpListener;
 
-#[derive(Clone, Debug, Serialize, Deserialize, FromRow)]
+#[derive(Clone, Debug, Serialize, Deserialize, sqlx::FromRow)]
 pub struct SessionState {
     pub id: Uuid,
     pub symbol: String,
@@ -48,7 +46,7 @@ pub struct SessionState {
     pub updated_at: DateTime<Utc>,
 }
 
-#[derive(Clone, Debug, Serialize, Deserialize, FromRow)]
+#[derive(Clone, Debug, Serialize, Deserialize, sqlx::FromRow)]
 pub struct RunState {
     pub id: Uuid,
     pub session_id: Uuid,
@@ -190,10 +188,10 @@ async fn history(
             for b in all.iter().take(limit) {
                 bars.push(json!({
                     "time_ms": b.time_ms,
-                    "open": b.open,
-                    "high": b.high,
-                    "low": b.low,
-                    "close": b.close,
+                    "open": b.mid_open(),
+                    "high": b.mid_high(),
+                    "low": b.mid_low(),
+                    "close": b.mid_close(),
                     "volume": b.volume,
                 }));
             }
@@ -380,8 +378,6 @@ async fn run_backtest_on_server(pool: sqlx::PgPool, session_id: String) -> Resul
 
     let slippage = session.slippage.unwrap_or(0.0);
     let commission = session.commission_per_lot.unwrap_or(0.0);
-    let bid = bars[0].close;
-    let ask = bars[0].close + 0.0001;
 
     update_run_status(&pool, session_uuid, "running", "").await;
 
@@ -389,11 +385,13 @@ async fn run_backtest_on_server(pool: sqlx::PgPool, session_id: String) -> Resul
         .with_slippage(slippage)
         .with_commission(commission);
 
-    run_strategy(&mut engine, &session.symbol, &strategy, &bars, bid, ask);
+    run_strategy(&mut engine, &session.symbol, &strategy, &bars);
 
-    let final_close = bars.last().map(|b| b.close).unwrap_or(0.0);
+    let final_bar = bars.last().expect("no bars");
+    let final_bid = final_bar.bid_close;
+    let final_ask = final_bar.ask_close;
     for pos in engine.positions.values().flatten().cloned().collect::<Vec<_>>() {
-        let pnl = bt_core::realized_pnl(pos.entry, final_close, pos.side, pos.lots, pos.contract_size);
+        let pnl = bt_core::realized_pnl(pos.entry, final_bid, final_ask, pos.side, pos.lots, pos.contract_size);
         let commission_fee = pos.lots * engine.commission_per_lot;
         let net_pnl = pnl - commission_fee;
         let cur_balance = engine.equity_tracker.points.last().map_or(0.0, |p| p.balance);
