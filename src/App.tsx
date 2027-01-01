@@ -469,6 +469,18 @@ export default function App() {
                 <label className="text-[10px] font-semibold tracking-wider uppercase block mb-1" style={{ color: theme.muted }}>Max Open Trades</label>
                 <input type="number" step="1" min="1" max="20" value={riskSettings.maxOpenTrades} onChange={e => setRiskSettings(rs => ({ ...rs, maxOpenTrades: parseInt(e.target.value) }))} className="w-full px-2 py-1 text-[11px] border outline-none" style={{ backgroundColor: theme.panelAlt, borderColor: theme.border, color: theme.text }} />
               </div>
+              <div>
+                <label className="text-[10px] font-semibold tracking-wider uppercase block mb-1" style={{ color: theme.muted }}>Replay Speed (ms)</label>
+                <select value={replaySpeed} onChange={e => setReplaySpeed(parseInt(e.target.value))} className="w-full px-2 py-1 text-[11px] border outline-none" style={{ backgroundColor: theme.panelAlt, borderColor: theme.border, color: theme.text }}>
+                  <option value="50">50 ms (Fastest)</option>
+                  <option value="100">100 ms</option>
+                  <option value="200">200 ms</option>
+                  <option value="250">250 ms</option>
+                  <option value="300">300 ms</option>
+                  <option value="350">350 ms</option>
+                  <option value="500">500 ms (Default)</option>
+                </select>
+              </div>
               <div className="pt-2 border-t" style={{ borderColor: theme.border }}>
                 <button onClick={startBacktest} className="w-full px-2 py-2 text-[11px] font-bold cursor-pointer" style={{ backgroundColor: theme.accent, color: '#fff', border: 'none' }}>
                   Run Backtest
