@@ -165,6 +165,7 @@ interface BacktestResults {
   expectancyR: number;
   equityCurve: { time_ms: number; equity: number; balance: number; drawdown_pct: number }[];
   trades: { id: string; symbol: string; side: string; entry: number; exit: number; pnl: number; r_multiple: number; close_time_ms: number }[];
+  correlation?: number;
 }
 
 interface VelaWorkspaceProps {

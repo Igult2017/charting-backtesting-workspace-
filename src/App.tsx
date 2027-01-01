@@ -163,32 +163,54 @@ export default function App() {
   }, []);
   void _computeReturns;
 
-// Calculate correlation between primary and secondary symbols (static or during replay)
-  const updateCorrelation = useCallback(() => {
-    const preset = velaWorkspaceRef.current?.getLayoutPresets?.()?.find(p => p.id === activeLayout);
-    if (!preset) return;
-    
-    const primaryCell = preset.cells.find(c => c.id === 'main');
-    const secondaryCell = preset.cells.find(c => c.useSecondarySymbol);
-    if (!primaryCell || !secondaryCell) return;
-    
-    const primaryBars = velaWorkspaceRef.current?.getCellBars?.(primaryCell.id) ?? [];
-    const secondaryBars = velaWorkspaceRef.current?.getCellBars?.(secondaryCell.id) ?? [];
-    
-    if (primaryBars.length < 2 || secondaryBars.length < 2) return;
+// Calculate correlation from equity curves (backtest metric)
+  const calculateEquityCorrelation = useCallback((eq1: { equity: number }[], eq2: { equity: number }[]) => {
+    if (eq1.length < 2 || eq2.length < 2) return null;
+    const len = Math.min(eq1.length, eq2.length);
+    const ret1 = []; const ret2 = [];
+    for (let i = 1; i < len; i++) {
+      ret1.push((eq1[i].equity - eq1[i-1].equity) / eq1[i-1].equity);
+      ret2.push((eq2[i].equity - eq2[i-1].equity) / eq2[i-1].equity);
+    }
+    if (ret1.length < 2) return null;
+    const mean1 = ret1.reduce((a,b)=>a+b,0)/ret1.length;
+    const mean2 = ret2.reduce((a,b)=>a+b,0)/ret2.length;
+    let num = 0, den1 = 0, den2 = 0;
+    for (let i = 0; i < ret1.length; i++) {
+      const d1 = ret1[i] - mean1; const d2 = ret2[i] - mean2;
+      num += d1 * d2; den1 += d1 * d1; den2 += d2 * d2;
+    }
+    return den1 > 0 && den2 > 0 ? num / Math.sqrt(den1 * den2) : null;
+  }, []);
+  void calculateEquityCorrelation;
 
-    const primaryReturns = _computeReturns(primaryBars);
-    const secondaryReturns = _computeReturns(secondaryBars);
-    
-    const correlation = _calculateCorrelation(primaryReturns, secondaryReturns);
-    _setCorrelationValue(correlation);
-    setCorrelationHistory(prev => [...prev.slice(-(rollingWindow - 1)), correlation]);
-  }, [activeLayout, _computeReturns, _calculateCorrelation, rollingWindow]);
+  const recalculateCorrelation = useCallback(() => {
+    if (!resultsRef.current) return;
+    // For now, just recalculate from current equity curve
+    // In a full implementation, this would fetch secondary symbol backtest results
+    const corr = resultsRef.current.correlation ?? null;
+    if (corr !== null) {
+      _setCorrelationValue(corr);
+      setCorrelationHistory(prev => [...prev.slice(-(rollingWindow - 1)), corr]);
+    }
+  }, [rollingWindow]);
 
-  // Update correlation when layout, symbols, or data changes
-  useEffect(() => {
-    updateCorrelation();
-  }, [updateCorrelation, activeLayout, activeSymbolId, secondarySymbolId, activeBars, dataSource]);
+  // Calculate correlation from trade returns (backtest metric)
+  const calculateTradeCorrelation = useCallback((trades1: { pnl: number }[], trades2: { pnl: number }[]) => {
+    if (trades1.length < 2 || trades2.length < 2) return null;
+    const len = Math.min(trades1.length, trades2.length);
+    const ret1 = trades1.slice(0, len).map(t => t.pnl);
+    const ret2 = trades2.slice(0, len).map(t => t.pnl);
+    const mean1 = ret1.reduce((a,b)=>a+b,0)/ret1.length;
+    const mean2 = ret2.reduce((a,b)=>a+b,0)/ret2.length;
+    let num = 0, den1 = 0, den2 = 0;
+    for (let i = 0; i < ret1.length; i++) {
+      const d1 = ret1[i] - mean1; const d2 = ret2[i] - mean2;
+      num += d1 * d2; den1 += d1 * d1; den2 += d2 * d2;
+    }
+    return den1 > 0 && den2 > 0 ? num / Math.sqrt(den1 * den2) : null;
+  }, []);
+  void calculateTradeCorrelation;
 
   // Render correlation history chart
   useEffect(() => {
@@ -336,8 +358,14 @@ export default function App() {
               expectancyR: run.expectancy_r,
               equityCurve: run.equity_curve || [],
               trades: run.trades || [],
+              correlation: run.correlation ?? null,
             };
             resultsRef.current = results;
+            if (results.correlation != null) {
+              _setCorrelationValue(results.correlation);
+              const corr = results.correlation as number;
+              setCorrelationHistory(prev => [...prev.slice(-(rollingWindow - 1)), corr]);
+            }
             velaWorkspaceRef.current?.showResults(results);
             setResultsOpen(true);
           } else if (run.status === 'error') {
@@ -586,7 +614,7 @@ export default function App() {
             </div>
           </div>
             <div className="pt-2 border-t flex gap-2" style={{ borderColor: theme.border }}>
-              <button onClick={updateCorrelation} className="flex-1 px-2 py-2 text-[11px] font-bold cursor-pointer" style={{ backgroundColor: theme.accent, color: '#fff', border: 'none' }}>
+              <button onClick={recalculateCorrelation} className="flex-1 px-2 py-2 text-[11px] font-bold cursor-pointer" style={{ backgroundColor: theme.accent, color: '#fff', border: 'none' }}>
                 Calculate Now
               </button>
               <button onClick={() => setCorrelationHistory([])} className="flex-1 px-2 py-2 text-[11px] font-bold cursor-pointer" style={{ backgroundColor: theme.panelAlt, color: theme.text, border: `1px solid ${theme.border}` }}>
