@@ -1,0 +1,6 @@
+target/
+Cargo.lock
+*.jar
+proto/*.proto
+!proto/*.proto.example
+.env
