@@ -1,6 +1,7 @@
 //! bt-data: data reader, partition index, binary-search jump over historical bars.
 //! Reads JSONL bar files (produced by the pipeline / export) and CSV user imports.
 //! Reads Parquet files from data pipeline.
+//! Supports full bid/ask OHLC (10 prices) or legacy midpoint (4 prices) with automatic detection.
 
 use bt_core::{Bar, NewsEvent};
 use serde::Deserialize;
@@ -11,18 +12,29 @@ use std::io::{BufRead, BufReader};
 use std::path::Path;
 
 /// One bar as exported to JSON-lines (time_ms in UTC ms).
+/// Supports both legacy midpoint format (open,high,low,close) and full bid/ask format.
 #[derive(Deserialize)]
 struct JsonBar {
     time_ms: i64,
-    open: f64,
-    high: f64,
-    low: f64,
-    close: f64,
+    bid_open: Option<f64>,
+    bid_high: Option<f64>,
+    bid_low: Option<f64>,
+    bid_close: Option<f64>,
+    ask_open: Option<f64>,
+    ask_high: Option<f64>,
+    ask_low: Option<f64>,
+    ask_close: Option<f64>,
+    // Legacy midpoint fields (fallback)
+    open: Option<f64>,
+    high: Option<f64>,
+    low: Option<f64>,
+    close: Option<f64>,
     volume: f64,
 }
 
 /// Load bars from a newline-delimited JSON file, sorted by time.
-/// Falls back to midpoint-only bars (bid=ask=midpoint).
+/// Supports full bid/ask OHLC (bid_open, bid_high, bid_low, bid_close, ask_open, ask_high, ask_low, ask_close)
+/// or legacy midpoint (open, high, low, close). Automatically detects format.
 pub fn load_jsonl<P: AsRef<Path>>(path: P) -> Result<Vec<Bar>, Box<dyn std::error::Error>> {
     let file = File::open(path)?;
     let reader = BufReader::new(file);
@@ -34,32 +46,69 @@ pub fn load_jsonl<P: AsRef<Path>>(path: P) -> Result<Vec<Bar>, Box<dyn std::erro
             continue;
         }
         let j: JsonBar = serde_json::from_str(line)?;
-        let mid = |p: f64| p;
-        bars.push(Bar {
-            time_ms: j.time_ms,
-            bid_open: mid(j.open),
-            bid_high: mid(j.high),
-            bid_low: mid(j.low),
-            bid_close: mid(j.close),
-            ask_open: mid(j.open),
-            ask_high: mid(j.high),
-            ask_low: mid(j.low),
-            ask_close: mid(j.close),
-            volume: j.volume,
-        });
+        
+        // Check if full bid/ask data is present
+        let has_bid_ask = j.bid_open.is_some() && j.bid_high.is_some() && j.bid_low.is_some() && j.bid_close.is_some()
+            && j.ask_open.is_some() && j.ask_high.is_some() && j.ask_low.is_some() && j.ask_close.is_some();
+        
+        let bar = if has_bid_ask {
+            // Full bid/ask format
+            Bar {
+                time_ms: j.time_ms,
+                bid_open: j.bid_open.unwrap(),
+                bid_high: j.bid_high.unwrap(),
+                bid_low: j.bid_low.unwrap(),
+                bid_close: j.bid_close.unwrap(),
+                ask_open: j.ask_open.unwrap(),
+                ask_high: j.ask_high.unwrap(),
+                ask_low: j.ask_low.unwrap(),
+                ask_close: j.ask_close.unwrap(),
+                volume: j.volume,
+            }
+        } else {
+            // Legacy midpoint format - compute bid/ask from spread
+            let mid_open = j.open.unwrap_or(0.0);
+            let mid_high = j.high.unwrap_or(0.0);
+            let mid_low = j.low.unwrap_or(0.0);
+            let mid_close = j.close.unwrap_or(0.0);
+            let spread = (mid_high - mid_low) * 0.01; // Estimate spread from range
+            Bar {
+                time_ms: j.time_ms,
+                bid_open: mid_open - spread / 2.0,
+                bid_high: mid_high - spread / 2.0,
+                bid_low: mid_low - spread / 2.0,
+                bid_close: mid_close - spread / 2.0,
+                ask_open: mid_open + spread / 2.0,
+                ask_high: mid_high + spread / 2.0,
+                ask_low: mid_low + spread / 2.0,
+                ask_close: mid_close + spread / 2.0,
+                volume: j.volume,
+            }
+        };
+        bars.push(bar);
     }
     bars.sort_by_key(|b| b.time_ms);
     Ok(bars)
 }
 
-/// Load bars from a CSV file with header: time_ms,open,high,low,close,volume
-/// Falls back to midpoint-only bars (bid=ask=midpoint).
+/// Load bars from a CSV file with header.
+/// Supports two formats:
+///   1. Legacy midpoint: time_ms,open,high,low,close,volume
+///   2. Full bid/ask: time_ms,bid_open,bid_high,bid_low,bid_close,ask_open,ask_high,ask_low,ask_close,volume
+/// Automatically detects format from header.
 pub fn load_csv<P: AsRef<Path>>(path: P) -> Result<Vec<Bar>, Box<dyn std::error::Error>> {
     let file = File::open(path)?;
     let reader = BufReader::new(file);
     let mut lines = reader.lines();
-    // Skip header
-    let _ = lines.next();
+    
+    // Read and parse header
+    let header = lines.next().ok_or("Empty CSV")??;
+    let headers: Vec<&str> = header.split(',').map(|s| s.trim()).collect();
+    
+    // Detect format
+    let has_bid_ask = headers.iter().any(|h| h.starts_with("bid_") || h.starts_with("ask_"));
+    let has_midpoint = headers.iter().any(|h| *h == "open" || *h == "high" || *h == "low" || *h == "close");
+    
     let mut bars: Vec<Bar> = Vec::new();
     for line in lines {
         let line = line?;
@@ -71,19 +120,46 @@ pub fn load_csv<P: AsRef<Path>>(path: P) -> Result<Vec<Bar>, Box<dyn std::error:
         if parts.len() < 6 {
             continue;
         }
-        let mid = |p: f64| p;
-        bars.push(Bar {
-            time_ms: parts[0].parse()?,
-            bid_open: mid(parts[1].parse()?),
-            bid_high: mid(parts[2].parse()?),
-            bid_low: mid(parts[3].parse()?),
-            bid_close: mid(parts[4].parse()?),
-            ask_open: mid(parts[1].parse()?),
-            ask_high: mid(parts[2].parse()?),
-            ask_low: mid(parts[3].parse()?),
-            ask_close: mid(parts[4].parse()?),
-            volume: parts[5].parse()?,
-        });
+        
+        if has_bid_ask {
+            // Full bid/ask format: time_ms,bid_open,bid_high,bid_low,bid_close,ask_open,ask_high,ask_low,ask_close,volume
+            // Expected indices: 0=time, 1=bid_open, 2=bid_high, 3=bid_low, 4=bid_close, 5=ask_open, 6=ask_high, 7=ask_low, 8=ask_close, 9=volume
+            let bar = Bar {
+                time_ms: parts[0].parse()?,
+                bid_open: parts[1].parse()?,
+                bid_high: parts[2].parse()?,
+                bid_low: parts[3].parse()?,
+                bid_close: parts[4].parse()?,
+                ask_open: parts[5].parse()?,
+                ask_high: parts[6].parse()?,
+                ask_low: parts[7].parse()?,
+                ask_close: parts[8].parse()?,
+                volume: parts[9].parse()?,
+            };
+            bars.push(bar);
+        } else if has_midpoint {
+            // Legacy midpoint format: time_ms,open,high,low,close,volume
+            let mid_open: f64 = parts[1].parse()?;
+            let mid_high: f64 = parts[2].parse()?;
+            let mid_low: f64 = parts[3].parse()?;
+            let mid_close: f64 = parts[4].parse()?;
+            let spread = (mid_high - mid_low) * 0.01;
+            let bar = Bar {
+                time_ms: parts[0].parse()?,
+                bid_open: mid_open - spread / 2.0,
+                bid_high: mid_high - spread / 2.0,
+                bid_low: mid_low - spread / 2.0,
+                bid_close: mid_close - spread / 2.0,
+                ask_open: mid_open + spread / 2.0,
+                ask_high: mid_high + spread / 2.0,
+                ask_low: mid_low + spread / 2.0,
+                ask_close: mid_close + spread / 2.0,
+                volume: parts[5].parse()?,
+            };
+            bars.push(bar);
+        } else {
+            continue; // Unknown format
+        }
     }
     bars.sort_by_key(|b| b.time_ms);
     Ok(bars)

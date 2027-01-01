@@ -7,7 +7,7 @@
 //!              --output data
 
 use anyhow::{Context, Result};
-use chrono::{DateTime, Duration, Datelike, TimeZone, Utc};
+use chrono::{DateTime, Duration, Datelike, TimeZone, Timelike, Utc};
 use clap::Parser;
 use rand::{Rng, SeedableRng};
 use rand_chacha::ChaCha20Rng;
@@ -295,38 +295,99 @@ fn generate_synthetic_bars(
     from: DateTime<Utc>,
     to: DateTime<Utc>,
 ) -> Vec<CanonicalBar> {
-    let mut rng = ChaCha20Rng::seed_from_u64(symbol.len() as u64 * 0x9E3779B97F4A7C15);
+    let seed = symbol.len() as u64 * 0x9E3779B97F4A7C15;
+    let mut rng = ChaCha20Rng::seed_from_u64(seed);
     let step_secs = timeframe.to_seconds();
     let mut bars = Vec::new();
 
-    let (base_price, spread, asset_class) = match symbol {
-        "EURUSD" => (1.08420, 0.00012, "fx"),
-        "GBPUSD" => (1.26840, 0.00015, "fx"),
-        "AUDUSD" => (0.65420, 0.00014, "fx"),
-        "GBPJPY" => (194.280, 0.022, "fx"),
-        "XAUUSD" => (2642.50, 0.32, "metal"),
-        _ => (1.0, 0.0001, "fx"),
+    let (base_price, spread, pip, asset_class, tick_vol_pips_per_sec, tick_size) = match symbol {
+        "EURUSD" => (1.08420, 0.00012, 0.0001, "fx", 1.0, 0.0001),
+        "GBPUSD" => (1.26840, 0.00015, 0.0001, "fx", 1.0, 0.0001),
+        "AUDUSD" => (0.65420, 0.00014, 0.0001, "fx", 1.0, 0.0001),
+        "GBPJPY" => (194.280, 0.022, 0.01, "fx", 0.5, 0.01),
+        "XAUUSD" => (2642.50, 0.32, 0.1, "metal", 5.0, 0.01),
+        _ => (1.0, 0.0001, 0.0001, "fx", 1.0, 0.0001),
     };
 
-    let mut price: f64 = base_price;
+    let jump_intensity = 0.0001; // per second
+    let jump_size_sd = 3.0 * pip;
+
+    // Session volatility multipliers (by UTC hour)
+    let session_vol = |hour: u32| -> f64 {
+        match hour {
+            0..=7 => 0.7,     // Tokyo
+            8..=16 => 1.0,    // London
+            13..=21 => 1.1,   // New York
+            22..=23 => 1.3,   // London/NY overlap
+            _ => 0.5,         // Other
+        }
+    };
+
+    let mut price = base_price;
     let mut current = from;
 
     while current <= to {
         let ts_ms = current.timestamp_millis();
-        let change = (rng.gen::<f64>() - 0.5) * 0.001 * f64::sqrt(step_secs as f64 / 3600.0);
-        price = (price + price * change).max(0.0001);
+        let hour = current.hour();
+        let vol_mult = session_vol(hour);
+        
+        // Tick simulation parameters
+        let base_ticks_per_sec = 3.0;
+        let ticks_per_sec = (base_ticks_per_sec * vol_mult).max(1.0) as usize;
+        let total_ticks = ticks_per_sec * step_secs as usize;
 
-        let bid_open = price;
-        let bid_close = price + (rng.gen::<f64>() - 0.5) * 0.0005;
-        let bid_high = bid_open.max(bid_close) + rng.gen::<f64>() * spread * 2.0;
-        let bid_low = bid_open.min(bid_close) - rng.gen::<f64>() * spread * 2.0;
+        let mut bid_prices = Vec::with_capacity(total_ticks);
+        let mut ask_prices = Vec::with_capacity(total_ticks);
+        let mut volumes = Vec::with_capacity(total_ticks);
 
-        let ask_open = bid_open + spread;
-        let ask_close = bid_close + spread;
-        let ask_high = bid_high + spread;
-        let ask_low = bid_low + spread;
+        let mut current_bid = price;
+        let mut current_ask = price + spread;
 
-        let volume = 1000.0 + rng.gen::<f64>() * 5000.0;
+        for i in 0..total_ticks {
+            // Tick-level movement: random walk with session-scaled volatility
+            let tick_vol = tick_vol_pips_per_sec * pip * vol_mult * 0.5;
+            
+            // Random walk step (normal distribution using Box-Muller)
+            let u1 = rng.gen::<f64>();
+            let u2 = rng.gen::<f64>();
+            let z = (-2.0 * u1.ln()).sqrt() * (2.0 * std::f64::consts::PI * u2).cos();
+            let step = z * tick_vol;
+            
+            // Jump component
+            let jump = if rng.gen::<f64>() < jump_intensity {
+                let u1 = rng.gen::<f64>();
+                let u2 = rng.gen::<f64>();
+                let z = (-2.0 * u1.ln()).sqrt() * (2.0 * std::f64::consts::PI * u2).cos();
+                z * jump_size_sd
+            } else {
+                0.0
+            };
+
+            // Update prices
+            current_bid = (current_bid + step + jump).max(tick_size);
+            current_ask = current_bid + spread;
+            
+            // Round to tick size
+            current_bid = (current_bid / tick_size).round() * tick_size;
+            current_ask = (current_ask / tick_size).round() * tick_size;
+
+            bid_prices.push(current_bid);
+            ask_prices.push(current_ask);
+            volumes.push(rng.gen::<f64>() * 50.0 + 10.0); // realistic volume per tick
+        }
+
+        // Aggregate to OHLC
+        let bid_open = bid_prices[0];
+        let bid_close = bid_prices[bid_prices.len() - 1];
+        let bid_high = bid_prices.iter().fold(f64::NEG_INFINITY, |a, &b| a.max(b));
+        let bid_low = bid_prices.iter().fold(f64::INFINITY, |a, &b| a.min(b));
+
+        let ask_open = ask_prices[0];
+        let ask_close = ask_prices[ask_prices.len() - 1];
+        let ask_high = ask_prices.iter().fold(f64::NEG_INFINITY, |a, &b| a.max(b));
+        let ask_low = ask_prices.iter().fold(f64::INFINITY, |a, &b| a.min(b));
+
+        let volume: f64 = volumes.iter().sum();
 
         bars.push(CanonicalBar {
             symbol: symbol.to_string(),
@@ -341,10 +402,11 @@ fn generate_synthetic_bars(
             ask_low,
             ask_close,
             volume,
-            source: "ctrader-synthetic".to_string(),
+            source: "ctrader-synthetic-tick".to_string(),
             flags: 0,
         });
 
+        price = bid_close;
         current += Duration::seconds(step_secs);
     }
 
