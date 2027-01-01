@@ -119,6 +119,11 @@ pub struct EMACrossover {
     pub lots: f64,
     pub stop_loss_pips: Option<f64>,
     pub take_profit_pips: Option<f64>,
+    pub take_profit_2_pips: Option<f64>,
+    pub take_profit_3_pips: Option<f64>,
+    pub order_type: Option<String>,
+    pub trailing_stop_pips: Option<f64>,
+    pub trailing_stop_trigger_pips: Option<f64>,
     pub pip_size: f64,
 }
 
@@ -130,6 +135,11 @@ impl EMACrossover {
             lots,
             stop_loss_pips: None,
             take_profit_pips: None,
+            take_profit_2_pips: None,
+            take_profit_3_pips: None,
+            order_type: None,
+            trailing_stop_pips: None,
+            trailing_stop_trigger_pips: None,
             pip_size,
         }
     }

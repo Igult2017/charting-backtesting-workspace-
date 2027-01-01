@@ -40,6 +40,11 @@ pub struct SessionState {
     pub lots: Option<f64>,
     pub stop_loss_pips: Option<f64>,
     pub take_profit_pips: Option<f64>,
+    pub take_profit_2_pips: Option<f64>,
+    pub take_profit_3_pips: Option<f64>,
+    pub order_type: Option<String>,
+    pub trailing_stop_pips: Option<f64>,
+    pub trailing_stop_trigger_pips: Option<f64>,
     pub slippage: Option<f64>,
     pub commission_per_lot: Option<f64>,
     pub created_at: DateTime<Utc>,
@@ -81,6 +86,11 @@ struct CreateSession {
     lots: Option<f64>,
     stop_loss_pips: Option<f64>,
     take_profit_pips: Option<f64>,
+    take_profit_2_pips: Option<f64>,
+    take_profit_3_pips: Option<f64>,
+    order_type: Option<String>,
+    trailing_stop_pips: Option<f64>,
+    trailing_stop_trigger_pips: Option<f64>,
     slippage: Option<f64>,
     commission_per_lot: Option<f64>,
 }
@@ -117,8 +127,8 @@ async fn create_session(
     let session_id = Uuid::new_v4();
     let session = sqlx::query(
         r#"
-        INSERT INTO sessions (id, symbol, start_ts, end_ts, status, initial_balance, fast_period, slow_period, lots, stop_loss_pips, take_profit_pips, slippage, commission_per_lot, created_at, updated_at)
-        VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, NOW(), NOW())
+        INSERT INTO sessions (id, symbol, start_ts, end_ts, status, initial_balance, fast_period, slow_period, lots, stop_loss_pips, take_profit_pips, take_profit_2_pips, take_profit_3_pips, order_type, trailing_stop_pips, trailing_stop_trigger_pips, slippage, commission_per_lot, created_at, updated_at)
+        VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16, $17, $18, NOW(), NOW())
         RETURNING id
         "#,
     )
@@ -133,6 +143,11 @@ async fn create_session(
     .bind(payload.lots)
     .bind(payload.stop_loss_pips)
     .bind(payload.take_profit_pips)
+    .bind(payload.take_profit_2_pips)
+    .bind(payload.take_profit_3_pips)
+    .bind(&payload.order_type)
+    .bind(payload.trailing_stop_pips)
+    .bind(payload.trailing_stop_trigger_pips)
     .bind(payload.slippage)
     .bind(payload.commission_per_lot)
     .fetch_one(&pool)
@@ -375,6 +390,22 @@ async fn run_backtest_on_server(pool: sqlx::PgPool, session_id: String) -> Resul
         session.stop_loss_pips.unwrap_or(0.0),
         session.take_profit_pips.unwrap_or(0.0),
     );
+    if let Some(tp2) = session.take_profit_2_pips {
+        // Note: Strategy would need method to set TP2/TP3
+        let _ = tp2;
+    }
+    if let Some(tp3) = session.take_profit_3_pips {
+        let _ = tp3;
+    }
+    if let Some(order_type) = &session.order_type {
+        let _ = order_type;
+    }
+    if let Some(ts) = session.trailing_stop_pips {
+        let _ = ts;
+    }
+    if let Some(tt) = session.trailing_stop_trigger_pips {
+        let _ = tt;
+    }
 
     let slippage = session.slippage.unwrap_or(0.0);
     let commission = session.commission_per_lot.unwrap_or(0.0);

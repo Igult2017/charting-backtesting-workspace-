@@ -279,7 +279,19 @@ export default function App() {
 
   const startBacktest = useCallback(async () => {
     const currentBars = activeBars; if (currentBars.length === 0) return;
-    const params = { fastPeriod: 20, slowPeriod: 50, lots: riskSettings.lotSize, stopLossPips: riskSettings.stopLossPips, takeProfitPips: riskSettings.takeProfitPips, pipSize: symbol.pip };
+    const params = { 
+      fastPeriod: 20, 
+      slowPeriod: 50, 
+      lots: riskSettings.lotSize, 
+      stopLossPips: riskSettings.stopLossPips, 
+      takeProfitPips: riskSettings.takeProfitPips,
+      takeProfit2Pips: riskSettings.takeProfit2Pips,
+      takeProfit3Pips: riskSettings.takeProfit3Pips,
+      orderType: riskSettings.orderType,
+      trailingStopPips: riskSettings.trailingStopPips,
+      trailingStopTriggerPips: riskSettings.trailingStopTriggerPips,
+      pipSize: symbol.pip 
+    };
     
     try {
       // Create session via API
@@ -295,6 +307,11 @@ export default function App() {
           lots: params.lots,
           stop_loss_pips: params.stopLossPips,
           take_profit_pips: params.takeProfitPips,
+          take_profit_2_pips: params.takeProfit2Pips,
+          take_profit_3_pips: params.takeProfit3Pips,
+          order_type: params.orderType,
+          trailing_stop_pips: params.trailingStopPips,
+          trailing_stop_trigger_pips: params.trailingStopTriggerPips,
           slippage,
           commission_per_lot: commissionPerLot,
         }),
@@ -464,6 +481,30 @@ export default function App() {
               <div>
                 <label className="text-[10px] font-semibold tracking-wider uppercase block mb-1" style={{ color: theme.muted }}>Take Profit (pips)</label>
                 <input type="number" step="1" min="1" max="1000" value={riskSettings.takeProfitPips} onChange={e => setRiskSettings(rs => ({ ...rs, takeProfitPips: parseInt(e.target.value) }))} className="w-full px-2 py-1 text-[11px] border outline-none" style={{ backgroundColor: theme.panelAlt, borderColor: theme.border, color: theme.text }} />
+              </div>
+              <div>
+                <label className="text-[10px] font-semibold tracking-wider uppercase block mb-1" style={{ color: theme.muted }}>Take Profit 2 (pips)</label>
+                <input type="number" step="1" min="1" max="1000" value={riskSettings.takeProfit2Pips ?? 0} onChange={e => setRiskSettings(rs => ({ ...rs, takeProfit2Pips: parseInt(e.target.value) || undefined }))} className="w-full px-2 py-1 text-[11px] border outline-none" style={{ backgroundColor: theme.panelAlt, borderColor: theme.border, color: theme.text }} placeholder="Optional" />
+              </div>
+              <div>
+                <label className="text-[10px] font-semibold tracking-wider uppercase block mb-1" style={{ color: theme.muted }}>Take Profit 3 (pips)</label>
+                <input type="number" step="1" min="1" max="1000" value={riskSettings.takeProfit3Pips ?? 0} onChange={e => setRiskSettings(rs => ({ ...rs, takeProfit3Pips: parseInt(e.target.value) || undefined }))} className="w-full px-2 py-1 text-[11px] border outline-none" style={{ backgroundColor: theme.panelAlt, borderColor: theme.border, color: theme.text }} placeholder="Optional" />
+              </div>
+              <div>
+                <label className="text-[10px] font-semibold tracking-wider uppercase block mb-1" style={{ color: theme.muted }}>Order Type</label>
+                <select value={riskSettings.orderType} onChange={e => setRiskSettings(rs => ({ ...rs, orderType: e.target.value as 'market' | 'limit' | 'stop' }))} className="w-full px-2 py-1 text-[11px] border outline-none" style={{ backgroundColor: theme.panelAlt, borderColor: theme.border, color: theme.text }}>
+                  <option value="market">Market</option>
+                  <option value="limit">Limit</option>
+                  <option value="stop">Stop</option>
+                </select>
+              </div>
+              <div>
+                <label className="text-[10px] font-semibold tracking-wider uppercase block mb-1" style={{ color: theme.muted }}>Trailing Stop (pips)</label>
+                <input type="number" step="1" min="0" max="500" value={riskSettings.trailingStopPips ?? 0} onChange={e => setRiskSettings(rs => ({ ...rs, trailingStopPips: parseInt(e.target.value) || undefined }))} className="w-full px-2 py-1 text-[11px] border outline-none" style={{ backgroundColor: theme.panelAlt, borderColor: theme.border, color: theme.text }} placeholder="0 = disabled" />
+              </div>
+              <div>
+                <label className="text-[10px] font-semibold tracking-wider uppercase block mb-1" style={{ color: theme.muted }}>Trailing Stop Trigger (pips)</label>
+                <input type="number" step="1" min="0" max="500" value={riskSettings.trailingStopTriggerPips ?? 0} onChange={e => setRiskSettings(rs => ({ ...rs, trailingStopTriggerPips: parseInt(e.target.value) || undefined }))} className="w-full px-2 py-1 text-[11px] border outline-none" style={{ backgroundColor: theme.panelAlt, borderColor: theme.border, color: theme.text }} placeholder="0 = disabled" />
               </div>
               <div>
                 <label className="text-[10px] font-semibold tracking-wider uppercase block mb-1" style={{ color: theme.muted }}>Max Open Trades</label>

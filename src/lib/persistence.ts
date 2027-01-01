@@ -35,8 +35,13 @@ export interface RiskSettings {
   lotSize: number;
   stopLossPips: number;
   takeProfitPips: number;
+  takeProfit2Pips?: number;
+  takeProfit3Pips?: number;
   maxOpenTrades: number;
   riskPerTradeMode: 'fixed' | 'pct';
+  orderType: 'market' | 'limit' | 'stop';
+  trailingStopPips?: number;
+  trailingStopTriggerPips?: number;
 }
 
 export const DEFAULT_RISK_SETTINGS: RiskSettings = {
@@ -45,8 +50,13 @@ export const DEFAULT_RISK_SETTINGS: RiskSettings = {
   lotSize: 0.1,
   stopLossPips: 20,
   takeProfitPips: 40,
+  takeProfit2Pips: 80,
+  takeProfit3Pips: 120,
   maxOpenTrades: 1,
   riskPerTradeMode: 'pct',
+  orderType: 'market',
+  trailingStopPips: 0,
+  trailingStopTriggerPips: 0,
 };
 
 export interface PersistedData {
