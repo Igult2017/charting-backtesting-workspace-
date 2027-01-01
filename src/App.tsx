@@ -261,60 +261,18 @@ export default function App() {
   }, [correlationHistory]);
   void 0;
 
-  // Auth state
-  const [authToken, setAuthToken] = useState<string | null>(() => localStorage.getItem('bt_auth_token'));
-  const [_userId, _setUserId] = useState<string | null>(() => localStorage.getItem('bt_user_id'));
-  const usernameRef = useRef<HTMLInputElement>(null);
-  const passwordRef = useRef<HTMLInputElement>(null);
-
-  const saveAuth = useCallback((token: string, userId: string) => {
-    localStorage.setItem('bt_auth_token', token);
-    localStorage.setItem('bt_user_id', userId);
-    setAuthToken(token);
-    // _setUserId(userId); // state not used directly
-  }, []);
-
-  const _clearAuth = useCallback(() => {
-    localStorage.removeItem('bt_auth_token');
-    localStorage.removeItem('bt_user_id');
-    setAuthToken(null);
-    // _setUserId(null);
-  }, []);
-  void _clearAuth;
-
   const apiFetch = useCallback(async (url: string, options: RequestInit = {}) => {
     const headers = new Headers(options.headers);
     headers.set('Content-Type', 'application/json');
-    if (authToken) headers.set('Authorization', `Bearer ${authToken}`);
     const res = await fetch(`${API_BASE}${url}`, { ...options, headers });
     if (!res.ok) {
       const err = await res.json().catch(() => ({ message: 'Request failed' }));
       throw new Error(err.message || `HTTP ${res.status}`);
     }
     return res.json();
-  }, [authToken]);
-
-  const handleLogin = useCallback(async (username: string, password: string) => {
-    const res = await apiFetch('/api/v1/auth/login', {
-      method: 'POST',
-      body: JSON.stringify({ username, password }),
-    });
-    saveAuth(res.token, res.user_id);
-  }, [apiFetch, saveAuth]);
-
-  const handleRegister = useCallback(async (username: string, password: string) => {
-    const res = await apiFetch('/api/v1/auth/register', {
-      method: 'POST',
-      body: JSON.stringify({ username, password }),
-    });
-    saveAuth(res.token, res.user_id);
-  }, [apiFetch, saveAuth]);
+  }, []);
 
   const startBacktest = useCallback(async () => {
-    if (!authToken) {
-      alert('Please log in first');
-      return;
-    }
     const currentBars = activeBars; if (currentBars.length === 0) return;
     const params = { fastPeriod: 20, slowPeriod: 50, lots: riskSettings.lotSize, stopLossPips: riskSettings.stopLossPips, takeProfitPips: riskSettings.takeProfitPips, pipSize: symbol.pip };
     
@@ -373,7 +331,7 @@ export default function App() {
       
       setTimeout(pollResults, 1000);
     } catch (e) { console.error('Backtest error:', e); }
-  }, [activeSymbolId, symbol.pip, quote.bid, quote.ask, replaySpeed, activeBars, slippage, commissionPerLot, riskSettings, authToken, apiFetch, saveAuth]);
+  }, [activeSymbolId, symbol.pip, quote.bid, quote.ask, replaySpeed, activeBars, slippage, commissionPerLot, riskSettings, apiFetch]);
 
   return (
     <div className="h-screen w-screen overflow-hidden flex flex-col select-none" style={{ fontFamily: 'Jost, sans-serif', fontSize: '13px', backgroundColor: theme.bg, color: theme.text }}>
@@ -435,32 +393,12 @@ export default function App() {
       {riskSettingsOpen && (
         <div className="fixed top-16 left-4 z-50 w-[360px] p-3 rounded-none" style={{ backgroundColor: theme.panel, border: `1px solid ${theme.border}`, color: theme.text }}>
           <div className="flex items-center justify-between mb-3">
-            <span className="text-xs font-bold" style={{ color: theme.accent }}>{authToken ? 'Risk Settings' : 'Authentication'}</span>
-            <button onClick={() => { setRiskSettingsOpen(false); if (!authToken) setCorrelationOpen(false); }} className="p-1 hover:opacity-80" style={{ color: theme.muted }}>✕</button>
+            <span className="text-xs font-bold" style={{ color: theme.accent }}>Risk Settings</span>
+            <button onClick={() => { setRiskSettingsOpen(false); }} className="p-1 hover:opacity-80" style={{ color: theme.muted }}>✕</button>
           </div>
-          {!authToken ? (
-            <div className="space-y-3">
-              <div>
-                <label className="text-[10px] font-semibold tracking-wider uppercase block mb-1" style={{ color: theme.muted }}>Username</label>
-                <input type="text" ref={usernameRef} className="w-full px-2 py-1 text-[11px] border outline-none" style={{ backgroundColor: theme.panelAlt, borderColor: theme.border, color: theme.text }} placeholder="Enter username" />
-              </div>
-              <div>
-                <label className="text-[10px] font-semibold tracking-wider uppercase block mb-1" style={{ color: theme.muted }}>Password</label>
-                <input type="password" ref={passwordRef} className="w-full px-2 py-1 text-[11px] border outline-none" style={{ backgroundColor: theme.panelAlt, borderColor: theme.border, color: theme.text }} placeholder="Enter password" />
-              </div>
-              <div className="flex gap-2">
-                <button onClick={() => handleLogin(usernameRef.current?.value || '', passwordRef.current?.value || '')} className="flex-1 px-2 py-2 text-[11px] font-bold cursor-pointer" style={{ backgroundColor: theme.accent, color: '#fff', border: 'none' }}>
-                  Login
-                </button>
-                <button onClick={() => handleRegister(usernameRef.current?.value || '', passwordRef.current?.value || '')} className="flex-1 px-2 py-2 text-[11px] font-bold cursor-pointer" style={{ backgroundColor: theme.panelAlt, color: theme.text, border: `1px solid ${theme.border}` }}>
-                  Register
-                </button>
-              </div>
-            </div>
-          ) : (
-            <div className="space-y-3">
-              <div>
-                <label className="text-[10px] font-semibold tracking-wider uppercase block mb-1" style={{ color: theme.muted }}>Risk Mode</label>
+          <div className="space-y-3">
+            <div>
+              <label className="text-[10px] font-semibold tracking-wider uppercase block mb-1" style={{ color: theme.muted }}>Risk Mode</label>
                 <select value={riskSettings.riskPerTradeMode} onChange={e => setRiskSettings(rs => ({ ...rs, riskPerTradeMode: e.target.value as 'fixed' | 'pct' }))} className="w-full px-2 py-1 text-[11px] border outline-none" style={{ backgroundColor: theme.panelAlt, borderColor: theme.border, color: theme.text }}>
                   <option value="pct">% of Equity</option>
                   <option value="fixed">Fixed Lots</option>
@@ -496,7 +434,7 @@ export default function App() {
                 </button>
               </div>
             </div>
-          )}
+          )
         </div>
       )}
 

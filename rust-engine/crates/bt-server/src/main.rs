@@ -1,7 +1,5 @@
 //! bt-server: Axum HTTP/WebSocket API for replay sessions.
 //! Endpoints:
-//!   POST   /api/v1/auth/login
-//!   POST   /api/v1/auth/register
 //!   POST   /api/v1/sessions
 //!   GET    /api/v1/history?symbol=&from=&to=
 //!   GET    /api/v1/runs/{id}
@@ -10,21 +8,16 @@
 //!   WS     /api/v1/replay
 
 use axum::{
-    extract::{Query, State, WebSocketUpgrade, FromRequestParts},
+    extract::{Query, State, WebSocketUpgrade},
     routing::{get, post},
     middleware,
     Json, Router,
-    http::{StatusCode, request::Parts},
-    RequestPartsExt,
+    http::StatusCode,
 };
-use axum_extra::TypedHeader;
-use axum_extra::headers::Authorization;
-use axum_extra::headers::authorization::Bearer;
 use bt_core::Bar;
 use bt_engine::{Engine, SweepResult, run_strategy};
 use bt_strategy::EMACrossover;
-use chrono::{DateTime, Utc, Duration};
-use jsonwebtoken::{decode, encode, DecodingKey, EncodingKey, Header, Validation, TokenData};
+use chrono::{DateTime, Utc};
 use serde::{Deserialize, Serialize};
 use serde_json::json;
 use sqlx::{PgPool, FromRow};
@@ -36,34 +29,9 @@ use tower_http::trace::TraceLayer;
 use uuid::Uuid;
 use tokio::net::TcpListener;
 
-fn jwt_secret() -> Vec<u8> {
-    std::env::var("JWT_SECRET").unwrap_or_else(|_| "bt-backtest-secret-change-in-production".to_string()).into_bytes()
-}
-
-fn jwt_secret_ref() -> Vec<u8> {
-    jwt_secret()
-}
-const JWT_EXPIRATION_HOURS: i64 = 24;
-
-#[derive(Clone, Debug, Serialize, Deserialize, FromRow)]
-pub struct User {
-    pub id: Uuid,
-    pub username: String,
-    pub password_hash: String,
-    pub created_at: DateTime<Utc>,
-}
-
-#[derive(Clone, Debug, Serialize, Deserialize)]
-pub struct Claims {
-    pub sub: Uuid,
-    pub exp: i64,
-    pub iat: i64,
-}
-
 #[derive(Clone, Debug, Serialize, Deserialize, FromRow)]
 pub struct SessionState {
     pub id: Uuid,
-    pub user_id: Uuid,
     pub symbol: String,
     pub start_ts: i64,
     pub end_ts: i64,
@@ -119,24 +87,6 @@ struct CreateSession {
     commission_per_lot: Option<f64>,
 }
 
-#[derive(Deserialize)]
-struct LoginRequest {
-    username: String,
-    password: String,
-}
-
-#[derive(Deserialize)]
-struct RegisterRequest {
-    username: String,
-    password: String,
-}
-
-#[derive(Serialize)]
-struct AuthResponse {
-    token: String,
-    user_id: Uuid,
-}
-
 #[derive(Serialize)]
 struct SessionCreated {
     id: Uuid,
@@ -162,124 +112,19 @@ impl AppState {
     }
 }
 
-// JWT functions
-fn create_token(user_id: Uuid) -> Result<String, jsonwebtoken::errors::Error> {
-    let now = Utc::now();
-    let exp = now + Duration::hours(24);
-    let claims = Claims {
-        sub: user_id,
-        exp: exp.timestamp(),
-        iat: now.timestamp(),
-    };
-    let secret = jwt_secret();
-    encode(&Header::default(), &claims, &EncodingKey::from_secret(&secret))
-}
-
-fn verify_token(token: &str) -> Result<TokenData<Claims>, jsonwebtoken::errors::Error> {
-    let secret = jwt_secret();
-    decode::<Claims>(
-        token,
-        &DecodingKey::from_secret(&secret),
-        &Validation::default(),
-    )
-}
-
-// Auth extractor
-struct AuthenticatedUser(Uuid);
-
-#[axum::async_trait]
-impl FromRequestParts<sqlx::PgPool> for AuthenticatedUser {
-    type Rejection = (StatusCode, String);
-
-    async fn from_request_parts(parts: &mut Parts, _state: &sqlx::PgPool) -> Result<Self, Self::Rejection> {
-        let TypedHeader(Authorization(bearer)) = parts
-            .extract::<TypedHeader<Authorization<Bearer>>>()
-            .await
-            .map_err(|_| (StatusCode::UNAUTHORIZED, "Missing authorization header".to_string()))?;
-
-        let token_data = verify_token(bearer.token())
-            .map_err(|_| (StatusCode::UNAUTHORIZED, "Invalid token".to_string()))?;
-
-        Ok(AuthenticatedUser(token_data.claims.sub))
-    }
-}
-
-async fn register(
-    State(pool): State<sqlx::PgPool>,
-    Json(payload): Json<RegisterRequest>,
-) -> Result<Json<AuthResponse>, (StatusCode, String)> {
-    if payload.username.is_empty() || payload.password.is_empty() {
-        return Err((StatusCode::BAD_REQUEST, "Username and password required".to_string()));
-    }
-
-    let password_hash = bcrypt::hash(&payload.password, bcrypt::DEFAULT_COST)
-        .map_err(|_| (StatusCode::INTERNAL_SERVER_ERROR, "Failed to hash password".to_string()))?;
-
-    let user_id = Uuid::new_v4();
-    let user = sqlx::query(
-        r#"
-        INSERT INTO users (id, username, password_hash, created_at)
-        VALUES ($1, $2, $3, NOW())
-        RETURNING id
-        "#,
-    )
-    .bind(user_id)
-    .bind(&payload.username)
-    .bind(&password_hash)
-    .fetch_one(&pool)
-    .await
-    .map_err(|e| {
-        if e.as_database_error().map(|e| e.constraint()).unwrap_or(None) == Some("users_username_key") {
-            (StatusCode::CONFLICT, "Username already exists".to_string())
-        } else {
-            (StatusCode::INTERNAL_SERVER_ERROR, format!("Failed to create user: {}", e))
-        }
-    })?;
-
-    let token = create_token(user_id).map_err(|_| (StatusCode::INTERNAL_SERVER_ERROR, "Token creation failed".to_string()))?;
-
-    Ok(Json(AuthResponse { token, user_id }))
-}
-
-async fn login(
-    State(pool): State<sqlx::PgPool>,
-    Json(payload): Json<LoginRequest>,
-) -> Result<Json<AuthResponse>, (StatusCode, String)> {
-    let user: Option<User> = sqlx::query_as(
-        "SELECT id, username, password_hash, created_at FROM users WHERE username = $1"
-    )
-    .bind(&payload.username)
-    .fetch_optional(&pool)
-    .await
-    .map_err(|_| (StatusCode::INTERNAL_SERVER_ERROR, "Database error".to_string()))?;
-
-    let user = user.ok_or((StatusCode::UNAUTHORIZED, "Invalid credentials".to_string()))?;
-
-    bcrypt::verify(&payload.password, &user.password_hash)
-        .map_err(|_| (StatusCode::INTERNAL_SERVER_ERROR, "Verification failed".to_string()))?
-        .then_some(())
-        .ok_or((StatusCode::UNAUTHORIZED, "Invalid credentials".to_string()))?;
-
-    let token = create_token(user.id).map_err(|_| (StatusCode::INTERNAL_SERVER_ERROR, "Token creation failed".to_string()))?;
-
-    Ok(Json(AuthResponse { token, user_id: user.id }))
-}
-
 async fn create_session(
     State(pool): State<sqlx::PgPool>,
-    AuthenticatedUser(user_id): AuthenticatedUser,
     Json(payload): Json<CreateSession>,
 ) -> Result<Json<SessionCreated>, (StatusCode, String)> {
     let session_id = Uuid::new_v4();
     let session = sqlx::query(
         r#"
-        INSERT INTO sessions (id, user_id, symbol, start_ts, end_ts, status, initial_balance, fast_period, slow_period, lots, stop_loss_pips, take_profit_pips, slippage, commission_per_lot, created_at, updated_at)
-        VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, NOW(), NOW())
+        INSERT INTO sessions (id, symbol, start_ts, end_ts, status, initial_balance, fast_period, slow_period, lots, stop_loss_pips, take_profit_pips, slippage, commission_per_lot, created_at, updated_at)
+        VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, NOW(), NOW())
         RETURNING id
         "#,
     )
     .bind(session_id)
-    .bind(user_id)
     .bind(&payload.symbol)
     .bind(payload.start_ts)
     .bind(payload.end_ts)
@@ -296,17 +141,15 @@ async fn create_session(
     .await
     .map_err(|e| (StatusCode::INTERNAL_SERVER_ERROR, format!("Failed to create session: {}", e)))?;
 
-    let run_id = Uuid::new_v4();
     let run = sqlx::query(
         r#"
-        INSERT INTO runs (id, session_id, user_id, symbol, status, equity, balance, max_dd_pct, trade_count, current_bar_idx, total_bars, total_pnl, win_rate, profit_factor, expectancy_r, sweep_results, equity_curve, trades, created_at, updated_at)
-        VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16, $17, $18, NOW(), NOW())
+        INSERT INTO runs (id, session_id, symbol, status, equity, balance, max_dd_pct, trade_count, current_bar_idx, total_bars, total_pnl, win_rate, profit_factor, expectancy_r, sweep_results, equity_curve, trades, created_at, updated_at)
+        VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16, $17, NOW(), NOW())
         RETURNING id
         "#,
     )
     .bind(Uuid::new_v4())
     .bind(session_id)
-    .bind(user_id)
     .bind(&payload.symbol)
     .bind("created")
     .bind(payload.initial_balance)
@@ -703,14 +546,7 @@ async fn main() {
 
     let pool = Arc::new(pool);
 
-    let cors = CorsLayer::new()
-        .allow_origin(Any)
-        .allow_methods(Any)
-        .allow_headers(Any);
-
     let app = Router::new()
-        .route("/api/v1/auth/register", post(register))
-        .route("/api/v1/auth/login", post(login))
         .route("/api/v1/sessions", post(create_session))
         .route("/api/v1/history", get(history))
         .route("/api/v1/runs/:id", get(run_report))
