@@ -129,6 +129,7 @@ export default function App() {
 
   // Correlation state
   const [correlationOpen, setCorrelationOpen] = useState(false);
+  const [correlationPanelOpen, setCorrelationPanelOpen] = useState(false);
   const [correlationValue, _setCorrelationValue] = useState<number | null>(null);
   const [correlationHistory, setCorrelationHistory] = useState<number[]>([]);
   const [rollingWindow, setRollingWindow] = useState(50);
@@ -186,14 +187,34 @@ export default function App() {
 
   const recalculateCorrelation = useCallback(() => {
     if (!resultsRef.current) return;
-    // For now, just recalculate from current equity curve
-    // In a full implementation, this would fetch secondary symbol backtest results
     const corr = resultsRef.current.correlation ?? null;
     if (corr !== null) {
       _setCorrelationValue(corr);
       setCorrelationHistory(prev => [...prev.slice(-(rollingWindow - 1)), corr]);
     }
   }, [rollingWindow]);
+
+  // Live correlation during replay (backtesting visualization)
+  const updateLiveCorrelation = useCallback(() => {
+    const preset = velaWorkspaceRef.current?.getLayoutPresets?.()?.find(p => p.id === activeLayout);
+    if (!preset) return;
+    
+    const primaryCell = preset.cells.find(c => c.id === 'main');
+    const secondaryCell = preset.cells.find(c => c.useSecondarySymbol);
+    if (!primaryCell || !secondaryCell) return;
+    
+    const primaryBars = velaWorkspaceRef.current?.getCellBars?.(primaryCell.id) ?? [];
+    const secondaryBars = velaWorkspaceRef.current?.getCellBars?.(secondaryCell.id) ?? [];
+    
+    if (primaryBars.length < 2 || secondaryBars.length < 2) return;
+
+    const primaryReturns = _computeReturns(primaryBars);
+    const secondaryReturns = _computeReturns(secondaryBars);
+    
+    const correlation = _calculateCorrelation(primaryReturns, secondaryReturns);
+    _setCorrelationValue(correlation);
+    setCorrelationHistory(prev => [...prev.slice(-(rollingWindow - 1)), correlation]);
+  }, [activeLayout, _computeReturns, _calculateCorrelation, rollingWindow]);
 
   // Calculate correlation from trade returns (backtest metric)
   const calculateTradeCorrelation = useCallback((trades1: { pnl: number }[], trades2: { pnl: number }[]) => {
@@ -211,6 +232,13 @@ export default function App() {
     return den1 > 0 && den2 > 0 ? num / Math.sqrt(den1 * den2) : null;
   }, []);
   void calculateTradeCorrelation;
+
+  // Update live correlation during replay
+  const handleReplayChange = useCallback((playing: boolean, _currentIndex: number, _total: number) => {
+    if (playing && activeLayout.startsWith('correlation')) {
+      updateLiveCorrelation();
+    }
+  }, [activeLayout, updateLiveCorrelation]);
 
   // Render correlation history chart
   useEffect(() => {
@@ -395,6 +423,7 @@ export default function App() {
           importedBars={dataSource === 'csv' ? (importedBars ?? []).map(b => ({ time: b.time, open: b.open, high: b.high, low: b.low, close: b.close, volume: b.volume })) : []}
           dataSource={dataSource} symbol={activeSymbolId} secondarySymbol={secondarySymbolId} timeframe="5m" theme={themeMode}
           onReplayClick={handleReplayClick}
+          onReplayChange={handleReplayChange}
           onResultsClick={handleResultsClick} onRiskSettingsClick={handleRiskSettingsClick}
           onReady={(ws) => { if (velaWorkspaceRef.current) velaWorkspaceRef.current._workspace = ws; }}
         />
@@ -478,6 +507,7 @@ export default function App() {
           <div className="flex items-center justify-between mb-3">
             <span className="text-xs font-bold" style={{ color: theme.accent }}>Risk Settings</span>
             <div className="flex items-center gap-1">
+              <button onClick={() => setCorrelationPanelOpen(true)} className="p-1 hover:opacity-80" style={{ color: theme.muted }} title="Correlation">🔗</button>
               <button onClick={() => setLayoutSettingsOpen(true)} className="p-1 hover:opacity-80" style={{ color: theme.muted }} title="Layout Selector">⊞</button>
               <button onClick={() => { setRiskSettingsOpen(false); }} className="p-1 hover:opacity-80" style={{ color: theme.muted }}>✕</button>
             </div>
@@ -574,6 +604,44 @@ export default function App() {
                 <option key={s.id} value={s.id}>{s.name} ({s.category})</option>
               ))}
             </select>
+          </div>
+        </div>
+      )}
+
+      {/* Correlation Panel - Select pairs to correlate */}
+      {correlationPanelOpen && (
+        <div className="fixed top-16 left-4 z-50 w-[320px] p-3 rounded-none" style={{ backgroundColor: theme.panel, border: `1px solid ${theme.border}`, color: theme.text }}>
+          <div className="flex items-center justify-between mb-3">
+            <span className="text-xs font-bold" style={{ color: theme.accent }}>Correlation Pairs</span>
+            <button onClick={() => setCorrelationPanelOpen(false)} className="p-1 hover:opacity-80" style={{ color: theme.muted }}>✕</button>
+          </div>
+          <div className="space-y-2">
+            <div>
+              <label className="text-[10px] font-semibold tracking-wider uppercase block mb-1" style={{ color: theme.muted }}>Main Pair</label>
+              <select value={activeSymbolId} onChange={e => { setActiveSymbolId(e.target.value); setActiveLayout('correlation-2'); setCorrelationPanelOpen(false); }} className="w-full px-2 py-1 text-[11px] border outline-none" style={{ backgroundColor: theme.panelAlt, borderColor: theme.border, color: theme.text }}>
+                {SYMBOLS.map(s => (
+                  <option key={s.id} value={s.id}>{s.name} ({s.category})</option>
+                ))}
+              </select>
+            </div>
+            <div>
+              <label className="text-[10px] font-semibold tracking-wider uppercase block mb-1" style={{ color: theme.muted }}>Secondary Pair</label>
+              <select value={secondarySymbolId} onChange={e => { setSecondarySymbolId(e.target.value); setActiveLayout('correlation-2'); setCorrelationPanelOpen(false); }} className="w-full px-2 py-1 text-[11px] border outline-none" style={{ backgroundColor: theme.panelAlt, borderColor: theme.border, color: theme.text }}>
+                {SYMBOLS.filter(s => s.id !== activeSymbolId).map(s => (
+                  <option key={s.id} value={s.id}>{s.name} ({s.category})</option>
+                ))}
+              </select>
+            </div>
+            <div className="pt-2 border-t" style={{ borderColor: theme.border }}>
+              <button onClick={() => { setActiveLayout('correlation-2'); setCorrelationPanelOpen(false); }} className="w-full px-2 py-2 text-[11px] font-bold cursor-pointer" style={{ backgroundColor: theme.accent, color: '#fff', border: 'none' }}>
+                Show 2-Pair Split
+              </button>
+            </div>
+            <div>
+              <button onClick={() => { setActiveLayout('correlation-4'); setCorrelationPanelOpen(false); }} className="w-full px-2 py-2 text-[11px] font-bold cursor-pointer" style={{ backgroundColor: theme.panelAlt, color: theme.text, border: `1px solid ${theme.border}` }}>
+                Show 4-Pair Grid
+              </button>
+            </div>
           </div>
         </div>
       )}
