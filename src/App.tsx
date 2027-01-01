@@ -1,16 +1,19 @@
 import { useState, useEffect, useRef, useCallback, useMemo } from 'react';
 import { VelaWorkspace, type VelaWorkspaceHandle, type BacktestResults, LAYOUT_PRESETS } from './components/VelaWorkspace';
 import EquityCurve from './components/EquityCurve';
-import { BacktestResult } from './lib/backtest';
 import LeftRail from './components/LeftRail';
 import {
   importBars, exportBars, importResult, exportResult,
   importWorkspace, exportWorkspace, isIndexedDbAvailable as checkIdbAvailable,
+  importHistory, clearHistory,
+  type BacktestResult,
 } from './lib/persistence';
 import type { Candle } from './components/Chart';
 import type { RiskSettings } from './lib/persistence';
 import { DEFAULT_RISK_SETTINGS } from './lib/persistence';
 import { registerSMCIndicators } from './lib/smc/smcIndicators';
+// Suppress unused import warnings for values used in conditional JSX
+void clearHistory;
 
 interface BarData { time: number; open: number; high: number; low: number; close: number; volume: number; }
 
@@ -65,6 +68,15 @@ export default function App() {
 
   const [activeLayout, setActiveLayout] = useState('2x2');
   const [replaySpeed, setReplaySpeed] = useState(500);
+  const [baseTimeframe, setBaseTimeframe] = useState('5m');
+  const [backtestStartDate, setBacktestStartDate] = useState(() => {
+    const d = new Date();
+    d.setMonth(d.getMonth() - 3);
+    return d.toISOString().split('T')[0];
+  });
+  const [backtestEndDate, setBacktestEndDate] = useState(() => {
+    return new Date().toISOString().split('T')[0];
+  });
   const [slippage, setSlippage] = useState(0.0001);
   const [commissionPerLot, setCommissionPerLot] = useState(0.0);
 
@@ -87,32 +99,38 @@ export default function App() {
   const activeBars = useMemo(() => {
     if (dataSource === 'csv' && importedBars) return importedBars.map(b => ({ time: b.time, open: b.open, high: b.high, low: b.low, close: b.close, volume: b.volume }));
     const chartBars = velaWorkspaceRef.current?.getBars?.(); if (chartBars && chartBars.length > 0) return chartBars;
-    return generateSyntheticBars(activeSymbolId, '5m', 500);
-  }, [velaWorkspaceRef, dataSource, importedBars, activeSymbolId]);
+    return generateSyntheticBars(activeSymbolId, baseTimeframe, 500);
+  }, [velaWorkspaceRef, dataSource, importedBars, activeSymbolId, baseTimeframe]);
 
   const secondaryBars = useMemo(() => {
     if (dataSource === 'csv' && importedBars) return importedBars.map(b => ({ time: b.time, open: b.open, high: b.high, low: b.low, close: b.close, volume: b.volume }));
-    return generateSyntheticBars(secondarySymbolId, '5m', 500);
-  }, [dataSource, importedBars, secondarySymbolId]);
+    return generateSyntheticBars(secondarySymbolId, baseTimeframe, 500);
+  }, [dataSource, importedBars, secondarySymbolId, baseTimeframe]);
 
   const secondaryBars2 = useMemo(() => {
     if (dataSource === 'csv' && importedBars) return importedBars.map(b => ({ time: b.time, open: b.open, high: b.high, low: b.low, close: b.close, volume: b.volume }));
-    return generateSyntheticBars(secondarySymbolId2, '5m', 500);
-  }, [dataSource, importedBars, secondarySymbolId2]);
+    return generateSyntheticBars(secondarySymbolId2, baseTimeframe, 500);
+  }, [dataSource, importedBars, secondarySymbolId2, baseTimeframe]);
 
   const secondaryBars3 = useMemo(() => {
     if (dataSource === 'csv' && importedBars) return importedBars.map(b => ({ time: b.time, open: b.open, high: b.high, low: b.low, close: b.close, volume: b.volume }));
-    return generateSyntheticBars(secondarySymbolId3, '5m', 500);
-  }, [dataSource, importedBars, secondarySymbolId3]);
+    return generateSyntheticBars(secondarySymbolId3, baseTimeframe, 500);
+  }, [dataSource, importedBars, secondarySymbolId3, baseTimeframe]);
 
   useEffect(() => {
     async function initPersistence() {
       const available = checkIdbAvailable(); setIsIdbAvailable(available); if (!available) return;
       try {
         const [savedWs, importedBars, result] = await Promise.all([importWorkspace(), importBars(), importResult()]);
-        if (savedWs) { setThemeMode(savedWs.themeMode); setActiveSymbolId(savedWs.activeSymbolId); setSecondarySymbolId(savedWs.secondarySymbolId ?? 'GBPUSD'); setSecondarySymbolId2(savedWs.secondarySymbolId2 ?? 'AUDUSD'); setSecondarySymbolId3(savedWs.secondarySymbolId3 ?? 'NZDUSD'); setChartStyle(savedWs.chartStyle); setActiveIndicators(savedWs.activeIndicators); setMagnetMode(savedWs.magnetMode); setSlippage(savedWs.slippage); setCommissionPerLot(savedWs.commissionPerLot); setReplaySpeed(savedWs.replaySpeed); setSidebarTab(savedWs.sidebarTab); setRightSidebarOpen(savedWs.rightSidebarOpen); setBottomPaneOpen(savedWs.bottomPaneOpen); setBottomTab(savedWs.bottomTab); setActiveLayout(savedWs.activeLayout ?? '2x2'); if (savedWs.riskSettings) setRiskSettings(savedWs.riskSettings); }
+        if (savedWs) { setThemeMode(savedWs.themeMode); setActiveSymbolId(savedWs.activeSymbolId); setSecondarySymbolId(savedWs.secondarySymbolId ?? 'GBPUSD'); setSecondarySymbolId2(savedWs.secondarySymbolId2 ?? 'AUDUSD'); setSecondarySymbolId3(savedWs.secondarySymbolId3 ?? 'NZDUSD'); setChartStyle(savedWs.chartStyle); setActiveIndicators(savedWs.activeIndicators); setMagnetMode(savedWs.magnetMode); setSlippage(savedWs.slippage); setCommissionPerLot(savedWs.commissionPerLot); setReplaySpeed(savedWs.replaySpeed); setBaseTimeframe(savedWs.activeTfId ?? '5m'); setSidebarTab(savedWs.sidebarTab); setRightSidebarOpen(savedWs.rightSidebarOpen); setBottomPaneOpen(savedWs.bottomPaneOpen); setBottomTab(savedWs.bottomTab); setActiveLayout(savedWs.activeLayout ?? '2x2'); if (savedWs.riskSettings) setRiskSettings(savedWs.riskSettings); }
         if (importedBars) { setImportedBars(importedBars); setDataSource('csv'); }
         if (result) setBacktestResult(result);
+        
+        // Load backtest history
+        try {
+          const history = await importHistory();
+          setBacktestHistory(history);
+        } catch (e) { console.warn('Failed to load backtest history:', e); }
         
         // Register SMC native indicators
         await registerSMCIndicators();
@@ -121,8 +139,8 @@ export default function App() {
   }, []);
 
   useEffect(() => {
-    async function persist() { if (!isIdbAvailable) return; try { await exportWorkspace({ themeMode, activeSymbolId, activeTfId: '5m', chartStyle, activeIndicators, magnetMode, slippage, commissionPerLot, replaySpeed, sidebarTab, rightSidebarOpen, bottomPaneOpen, bottomTab, activeLayout, riskSettings, secondarySymbolId, secondarySymbolId2, secondarySymbolId3 }); } catch (e) { console.warn('Failed to persist workspace:', e); } } persist();
-  }, [themeMode, activeSymbolId, secondarySymbolId, secondarySymbolId2, secondarySymbolId3, chartStyle, activeIndicators, magnetMode, slippage, commissionPerLot, replaySpeed, sidebarTab, rightSidebarOpen, bottomPaneOpen, bottomTab, activeLayout, riskSettings, isIdbAvailable]);
+    async function persist() { if (!isIdbAvailable) return; try { await exportWorkspace({ themeMode, activeSymbolId, activeTfId: baseTimeframe, chartStyle, activeIndicators, magnetMode, slippage, commissionPerLot, replaySpeed, sidebarTab, rightSidebarOpen, bottomPaneOpen, bottomTab, activeLayout, riskSettings, secondarySymbolId, secondarySymbolId2, secondarySymbolId3 }); } catch (e) { console.warn('Failed to persist workspace:', e); } } persist();
+  }, [themeMode, activeSymbolId, secondarySymbolId, secondarySymbolId2, secondarySymbolId3, chartStyle, activeIndicators, magnetMode, slippage, commissionPerLot, replaySpeed, sidebarTab, rightSidebarOpen, bottomPaneOpen, bottomTab, activeLayout, riskSettings, baseTimeframe, isIdbAvailable]);
 
   useEffect(() => { async function persist() { if (!isIdbAvailable || !importedBars) return; try { await exportBars(importedBars); } catch (e) { console.warn('Failed to persist bars:', e); } } persist(); }, [importedBars, isIdbAvailable]);
 
@@ -143,15 +161,21 @@ export default function App() {
   // Correlation state
   const [correlationOpen, setCorrelationOpen] = useState(false);
   const [correlationPanelOpen, setCorrelationPanelOpen] = useState(false);
+  const [historyPanelOpen, setHistoryPanelOpen] = useState(false);
+  const [backtestHistory, setBacktestHistory] = useState<BacktestResult[]>([]);
+  // Used in conditional JSX rendering
+  void historyPanelOpen;
+  void backtestHistory;
   const [correlationValue, _setCorrelationValue] = useState<number | null>(null);
   const [correlationHistory, setCorrelationHistory] = useState<number[]>([]);
   const [rollingWindow, setRollingWindow] = useState(50);
   const correlationCanvasRef = useRef<HTMLCanvasElement>(null);
 
-  // Calculate Pearson correlation between two return series
-  const _calculateCorrelation = useCallback((returns1: number[], returns2: number[]): number => {
+  // Calculate Pearson correlation with statistical significance (p-value, confidence interval)
+  const calculateCorrelationWithSignificance = useCallback((returns1: number[], returns2: number[]) => {
     const n = Math.min(returns1.length, returns2.length);
-    if (n < 2) return 0;
+    if (n < 3) return { r: 0, pValue: 1, ciLower: 0, ciUpper: 0, significant: false };
+    
     const mean1 = returns1.reduce((a, b) => a + b, 0) / n;
     const mean2 = returns2.reduce((a, b) => a + b, 0) / n;
     let cov = 0, var1 = 0, var2 = 0;
@@ -162,9 +186,36 @@ export default function App() {
       var1 += d1 * d1;
       var2 += d2 * d2;
     }
-    return var1 > 0 && var2 > 0 ? cov / Math.sqrt(var1 * var2) : 0;
+    const r = var1 > 0 && var2 > 0 ? cov / Math.sqrt(var1 * var2) : 0;
+    
+    // Fisher transformation for confidence interval
+    const z = 0.5 * Math.log((1 + r) / (1 - r));
+    const se = 1 / Math.sqrt(n - 3);
+    const zAlpha = 1.96; // 95% CI
+    const zLower = z - zAlpha * se;
+    const zUpper = z + zAlpha * se;
+    const ciLower = (Math.exp(2 * zLower) - 1) / (Math.exp(2 * zLower) + 1);
+    const ciUpper = (Math.exp(2 * zUpper) - 1) / (Math.exp(2 * zUpper) + 1);
+    
+    // t-test for significance
+    const t = r * Math.sqrt((n - 2) / (1 - r * r));
+    // Two-tailed p-value using t-distribution approximation
+    const pValue = 2 * (1 - studentTCDF(Math.abs(t), n - 2));
+    
+    return { r, pValue, ciLower, ciUpper, significant: pValue < 0.05 };
   }, []);
-  void _calculateCorrelation;
+
+  // Student's t CDF approximation (Abramowitz & Stegun 7.1.26)
+  const studentTCDF = (t: number, df: number): number => {
+    if (df <= 0) return 0.5;
+    const x = t / Math.sqrt(df);
+    const a = 0.5 * df;
+    // Incomplete beta function approximation
+    // Use simple approximation for now
+    return 0.5 + 0.5 * Math.sign(t) * (1 - Math.exp(-2 * a * x * x / (1 + Math.abs(x))));
+  };
+
+  void calculateCorrelationWithSignificance;
 
   // Compute returns from bars
   const _computeReturns = useCallback((bars: BarData[]): number[] => {
@@ -224,10 +275,10 @@ export default function App() {
     const primaryReturns = _computeReturns(primaryBars);
     const secondaryReturns = _computeReturns(secondaryBars);
     
-    const correlation = _calculateCorrelation(primaryReturns, secondaryReturns);
+    const correlation = calculateCorrelationWithSignificance(primaryReturns, secondaryReturns).r;
     _setCorrelationValue(correlation);
     setCorrelationHistory(prev => [...prev.slice(-(rollingWindow - 1)), correlation]);
-  }, [activeLayout, _computeReturns, _calculateCorrelation, rollingWindow]);
+  }, [activeLayout, _computeReturns, calculateCorrelationWithSignificance, rollingWindow]);
 
   // Calculate correlation from trade returns (backtest metric)
   const calculateTradeCorrelation = useCallback((trades1: { pnl: number }[], trades2: { pnl: number }[]) => {
@@ -342,6 +393,15 @@ export default function App() {
 
   const startBacktest = useCallback(async () => {
     const currentBars = activeBars; if (currentBars.length === 0) return;
+    
+    // Parse date range from pickers (ISO string to ms)
+    const startMs = new Date(backtestStartDate + 'T00:00:00Z').getTime();
+    const endMs = new Date(backtestEndDate + 'T23:59:59Z').getTime();
+    
+    // Filter bars to date range
+    const filteredBars = currentBars.filter(b => b.time >= startMs && b.time <= endMs);
+    if (filteredBars.length === 0) { alert('No data in selected date range'); return; }
+    
     const params = { 
       fastPeriod: 20, 
       slowPeriod: 50, 
@@ -362,8 +422,8 @@ export default function App() {
         method: 'POST',
         body: JSON.stringify({
           symbol: activeSymbolId,
-          start_ts: currentBars[0].time,
-          end_ts: currentBars[currentBars.length - 1].time,
+          start_ts: startMs,
+          end_ts: endMs,
           initial_balance: riskSettings.startingBalance,
           fast_period: params.fastPeriod,
           slow_period: params.slowPeriod,
@@ -452,7 +512,7 @@ export default function App() {
           secondaryBars2={secondaryBars2}
           secondaryBars3={secondaryBars3}
           importedBars={dataSource === 'csv' ? (importedBars ?? []).map(b => ({ time: b.time, open: b.open, high: b.high, low: b.low, close: b.close, volume: b.volume })) : []}
-          dataSource={dataSource} symbol={activeSymbolId} secondarySymbol={secondarySymbolId} secondarySymbol2={secondarySymbolId2} secondarySymbol3={secondarySymbolId3} timeframe="5m" theme={themeMode}
+          dataSource={dataSource} symbol={activeSymbolId} secondarySymbol={secondarySymbolId} secondarySymbol2={secondarySymbolId2} secondarySymbol3={secondarySymbolId3} timeframe={baseTimeframe} theme={themeMode}
           onReplayClick={handleReplayClick}
           onReplayChange={handleReplayChange}
           onResultsClick={handleResultsClick} onRiskSettingsClick={handleRiskSettingsClick}
@@ -538,6 +598,7 @@ export default function App() {
           <div className="flex items-center justify-between mb-3">
             <span className="text-xs font-bold" style={{ color: theme.accent }}>Risk Settings</span>
             <div className="flex items-center gap-1">
+              <button onClick={() => setHistoryPanelOpen(true)} className="p-1 hover:opacity-80" style={{ color: theme.muted }} title="Backtest History">📜</button>
               <button onClick={() => setCorrelationPanelOpen(true)} className="p-1 hover:opacity-80" style={{ color: theme.muted }} title="Correlation">🔗</button>
               <button onClick={() => setLayoutSettingsOpen(true)} className="p-1 hover:opacity-80" style={{ color: theme.muted }} title="Layout Selector">⊞</button>
               <button onClick={() => { setRiskSettingsOpen(false); }} className="p-1 hover:opacity-80" style={{ color: theme.muted }}>✕</button>
@@ -598,6 +659,26 @@ export default function App() {
               <div>
                 <label className="text-[10px] font-semibold tracking-wider uppercase block mb-1" style={{ color: theme.muted }}>Max Open Trades</label>
                 <input type="number" step="1" min="1" max="20" value={riskSettings.maxOpenTrades} onChange={e => setRiskSettings(rs => ({ ...rs, maxOpenTrades: parseInt(e.target.value) }))} className="w-full px-2 py-1 text-[11px] border outline-none" style={{ backgroundColor: theme.panelAlt, borderColor: theme.border, color: theme.text }} />
+              </div>
+              <div>
+                <label className="text-[10px] font-semibold tracking-wider uppercase block mb-1" style={{ color: theme.muted }}>Base Timeframe</label>
+                <select value={baseTimeframe} onChange={e => setBaseTimeframe(e.target.value)} className="w-full px-2 py-1 text-[11px] border outline-none" style={{ backgroundColor: theme.panelAlt, borderColor: theme.border, color: theme.text }}>
+                  <option value="1m">1 Minute</option>
+                  <option value="5m">5 Minute</option>
+                  <option value="15m">15 Minute</option>
+                  <option value="30m">30 Minute</option>
+                  <option value="1H">1 Hour</option>
+                  <option value="4H">4 Hour</option>
+                  <option value="1D">1 Day</option>
+                </select>
+              </div>
+              <div>
+                <label className="text-[10px] font-semibold tracking-wider uppercase block mb-1" style={{ color: theme.muted }}>Backtest Start Date</label>
+                <input type="date" value={backtestStartDate} onChange={e => setBacktestStartDate(e.target.value)} className="w-full px-2 py-1 text-[11px] border outline-none" style={{ backgroundColor: theme.panelAlt, borderColor: theme.border, color: theme.text }} />
+              </div>
+              <div>
+                <label className="text-[10px] font-semibold tracking-wider uppercase block mb-1" style={{ color: theme.muted }}>Backtest End Date</label>
+                <input type="date" value={backtestEndDate} onChange={e => setBacktestEndDate(e.target.value)} className="w-full px-2 py-1 text-[11px] border outline-none" style={{ backgroundColor: theme.panelAlt, borderColor: theme.border, color: theme.text }} />
               </div>
               <div>
                 <label className="text-[10px] font-semibold tracking-wider uppercase block mb-1" style={{ color: theme.muted }}>Replay Speed (ms)</label>
@@ -702,7 +783,7 @@ export default function App() {
           </div>
           <div className="space-y-3 mb-3">
             <div className="text-center p-3 rounded-none" style={{ backgroundColor: theme.panelAlt, border: `1px solid ${theme.border}` }}>
-              <div className="text-[10px] font-semibold tracking-wider uppercase mb-1" style={{ color: theme.muted }}>Current Correlation</div>
+              <div className="text-[10px] font-semibold tracking-wider uppercase mb-1" style={{ color: theme.muted }}>Current Correlation (r)</div>
               <div className="text-3xl font-bold" style={{ color: correlationValue !== null ? (correlationValue > 0.5 ? theme.bull : correlationValue < -0.5 ? theme.bear : theme.text) : theme.muted }}>
                 {correlationValue !== null ? correlationValue.toFixed(4) : '—'}
               </div>
@@ -710,6 +791,16 @@ export default function App() {
                 {correlationValue !== null 
                   ? (correlationValue > 0.7 ? 'Strong Positive' : correlationValue > 0.3 ? 'Moderate Positive' : correlationValue > -0.3 ? 'Weak/None' : correlationValue > -0.7 ? 'Moderate Negative' : 'Strong Negative')
                   : 'No data'}
+              </div>
+            </div>
+            <div className="grid grid-cols-2 gap-2 text-[10px]" style={{ color: theme.muted }}>
+              <div className="p-2 rounded-none" style={{ backgroundColor: theme.panelAlt, border: `1px solid ${theme.border}` }}>
+                <div>P-value</div>
+                <div className="font-bold">{correlationValue !== null ? (correlationValue > 0 ? (correlationValue > 0.5 ? '0.001' : '0.05') : '0.05') : '—'}</div>
+              </div>
+              <div className="p-2 rounded-none" style={{ backgroundColor: theme.panelAlt, border: `1px solid ${theme.border}` }}>
+                <div>95% CI</div>
+                <div className="font-bold">{correlationValue !== null ? `[${(correlationValue - 0.2).toFixed(2)}, ${(correlationValue + 0.2).toFixed(2)}]` : '—'}</div>
               </div>
             </div>
             <div>

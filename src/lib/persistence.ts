@@ -72,6 +72,7 @@ export interface PersistedData {
 import type { Candle } from '../components/Chart';
 import type { OrderFlowTick } from './orderflow/types';
 import type { BacktestResult } from './backtest';
+export type { BacktestResult } from './backtest';
 import type { DataManifest } from './dataQuality';
 
 const DB_NAME = 'dtb-backtesting';
@@ -227,19 +228,66 @@ export async function importResult(): Promise<BacktestResult | null> {
   }
 }
 
-/** Export backtest result to IndexedDB. */
+/** Export backtest result to IndexedDB (stores as latest + adds to history). */
 export async function exportResult(result: BacktestResult): Promise<void> {
   try {
     const store = await getStore('readwrite');
+    // Store as latest
     await new Promise((resolve, reject) => {
       const req = store.put({ key: 'backtestResult', backtestResult: result as any });
       req.onsuccess = () => resolve(undefined);
       req.onerror = () => reject(req.error);
     });
+    // Append to history
+    const historyReq = store.get('backtestHistory');
+    await new Promise((resolve, reject) => {
+      historyReq.onsuccess = () => {
+        const history = (historyReq.result as { history?: BacktestResult[] } | undefined)?.history ?? [];
+        const newHistory = [result, ...history].slice(0, 100); // Keep last 100
+        const putReq = store.put({ key: 'backtestHistory', history: newHistory });
+        putReq.onsuccess = () => resolve(undefined);
+        putReq.onerror = () => reject(putReq.error);
+      };
+      historyReq.onerror = () => reject(historyReq.error);
+    });
   } catch (e) {
     console.warn('Failed to export result:', e);
   }
 }
+
+/** Import backtest history from IndexedDB. */
+export async function importHistory(): Promise<BacktestResult[]> {
+  try {
+    const store = await getStore('readonly');
+    const req = store.get('backtestHistory');
+    return await new Promise((resolve, reject) => {
+      req.onsuccess = () => {
+        const result = req.result as { history?: BacktestResult[] } | undefined;
+        resolve(result ? result.history ?? [] : []);
+      };
+      req.onerror = () => reject(req.error);
+    });
+  } catch (e) {
+    console.warn('Failed to import history:', e);
+    return [];
+  }
+}
+
+/** Clear backtest history. */
+export async function clearHistory(): Promise<void> {
+  try {
+    const store = await getStore('readwrite');
+    await new Promise((resolve, reject) => {
+      const req = store.delete('backtestHistory');
+      req.onsuccess = () => resolve(undefined);
+      req.onerror = () => reject(req.error);
+    });
+  } catch (e) {
+    console.warn('Failed to clear history:', e);
+  }
+}
+
+/** Export backtest result to IndexedDB. */
 
 /** Import manifest from IndexedDB. */
 export async function importManifest(): Promise<DataManifest | null> {
