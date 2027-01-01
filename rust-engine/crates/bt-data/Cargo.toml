@@ -7,3 +7,5 @@ edition = "2021"
 bt-core = { path = "../bt-core" }
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
+parquet = { version = "53", features = ["arrow"] }
+chrono = { version = "0.4", features = ["serde"] }

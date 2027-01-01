@@ -44,6 +44,8 @@ function generateSyntheticBars(symbolId: string, timeframe: string, count: numbe
   return bars;
 }
 
+const API_BASE: string = (import.meta as any).env?.VITE_API_BASE ?? '';
+
 export default function App() {
   const [themeMode, setThemeMode] = useState<'dark' | 'light'>('dark');
   const [activeSymbolId, setActiveSymbolId] = useState('EURUSD');
@@ -284,7 +286,7 @@ export default function App() {
     const headers = new Headers(options.headers);
     headers.set('Content-Type', 'application/json');
     if (authToken) headers.set('Authorization', `Bearer ${authToken}`);
-    const res = await fetch(`http://localhost:3030${url}`, { ...options, headers });
+    const res = await fetch(`${API_BASE}${url}`, { ...options, headers });
     if (!res.ok) {
       const err = await res.json().catch(() => ({ message: 'Request failed' }));
       throw new Error(err.message || `HTTP ${res.status}`);
@@ -337,8 +339,8 @@ export default function App() {
       
       const sessionId = sessionRes.id;
       
-      // Start backtest via WebSocket
-      velaWorkspaceRef.current?.replay?.play?.(0, replaySpeed);
+      // Start the backtest on the server
+      await apiFetch(`/api/v1/runs/${sessionId}/run`, { method: 'POST' });
       
       // Poll for results
       const pollResults = async () => {
@@ -371,7 +373,6 @@ export default function App() {
       
       setTimeout(pollResults, 1000);
     } catch (e) { console.error('Backtest error:', e); }
-    void velaWorkspaceRef.current?.replay?.play?.(0, replaySpeed);
   }, [activeSymbolId, symbol.pip, quote.bid, quote.ask, replaySpeed, activeBars, slippage, commissionPerLot, riskSettings, authToken, apiFetch, saveAuth]);
 
   return (
@@ -384,7 +385,9 @@ export default function App() {
           bars={activeBars}
           importedBars={dataSource === 'csv' ? (importedBars ?? []).map(b => ({ time: b.time, open: b.open, high: b.high, low: b.low, close: b.close, volume: b.volume })) : []}
           dataSource={dataSource} symbol={activeSymbolId} secondarySymbol={secondarySymbolId} timeframe="5m" theme={themeMode}
-          onReplayClick={handleReplayClick} onResultsClick={handleResultsClick} onRiskSettingsClick={handleRiskSettingsClick}
+          onReplayClick={handleReplayClick}
+          onReplayChange={handleReplayChange}
+          onResultsClick={handleResultsClick} onRiskSettingsClick={handleRiskSettingsClick}
           onReady={(ws) => { if (velaWorkspaceRef.current) velaWorkspaceRef.current._workspace = ws; }}
         />
       </div>

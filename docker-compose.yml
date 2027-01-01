@@ -46,6 +46,7 @@ services:
       RUST_LOG: ${RUST_LOG:-info}
       RUST_ENV: ${RUST_ENV:-production}
       SERVER_PORT: ${SERVER_PORT:-3030}
+      DATA_DIR: /data
       DATABASE_URL: postgres://${POSTGRES_USER:-bt}:${POSTGRES_PASSWORD:-CHANGE_ME_SECURE_PASSWORD}@postgres:5432/${POSTGRES_DB:-backtest}
       JWT_SECRET: ${JWT_SECRET:-CHANGE_ME_JWT_SECRET_32_CHARS_MIN}
       API_RATE_LIMIT: ${API_RATE_LIMIT:-100}
@@ -62,9 +63,6 @@ services:
       bt-server:
         condition: service_started
     # Only expose port 80/443 via nginx; not directly
-    ports:
-      - "${FRONTEND_PORT:-80}:80"
-      # - "443:443"  # Uncomment when TLS is configured
     restart: unless-stopped
     networks:
       - backtest-internal
@@ -78,10 +76,21 @@ services:
     networks:
       - backtest-internal
 
+  # Self-signed local certs; replace with real certificates for production.
+  certs-init:
+    image: alpine:3.20
+    volumes:
+      - certs:/certs
+    command:
+      - sh
+      - -c
+      - "apk add --no-cache openssl >/dev/null && openssl req -x509 -newkey rsa:2048 -nodes -keyout /certs/server.key -out /certs/server.crt -days 365 -subj /CN=localhost -addext subjectAltName=DNS:localhost,IP:127.0.0.1"
+
   # Nginx reverse proxy for TLS termination and security headers
   nginx:
     image: nginx:alpine
     depends_on:
+      - certs-init
       - frontend
       - bt-server
     ports:
@@ -89,7 +98,7 @@ services:
       - "443:443"
     volumes:
       - ./nginx.conf:/etc/nginx/nginx.conf:ro
-      - ./certs:/etc/nginx/certs:ro
+      - certs:/etc/nginx/certs:ro
     restart: unless-stopped
     networks:
       - backtest-internal
@@ -97,6 +106,7 @@ services:
 volumes:
   pgdata:
   parquet:
+  certs:
 
 networks:
   backtest-internal:

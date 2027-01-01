@@ -226,7 +226,8 @@ const VelaWorkspace = forwardRef<VelaWorkspaceHandle, VelaWorkspaceProps>(({
     const preset = getLayoutPreset(currentLayoutRef.current);
     if (!preset) throw new Error(`Unknown layout: ${currentLayoutRef.current}`);
     return {
-      layout: preset.layout, theme: theme === 'dark' ? DARK_THEME : LIGHT_THEME,
+layout: preset.layout,
+      theme: { ...(theme === 'dark' ? DARK_THEME : LIGHT_THEME), fontFamily: 'Jost, sans-serif' },
       symbol, timeframe: baseTimeframe, priceStyle: 'candles', defaultLanguage: 'en',
       currentPriceLine: true, logScale: false,
       animations: { zoom: true, pan: true, autoscale: true, intro: true },
